@@ -1,0 +1,176 @@
+import { detectT3 } from "./agents/t3";
+import type { AgentAdapter, Detection } from "./agents/types";
+import type { AgentProject, AgentSession, Item } from "./model";
+import type { Store } from "./store";
+
+const ENDED = new Set(["done", "waiting", "failed"]);
+
+/**
+ * Keeps the local copy of the agent tool in step: projects, sessions of assigned projects,
+ * runs started from items, and items for sessions that wait on you. It only reads and writes
+ * the store; it never starts or sends anything (that happens in the /items/:id/agent* routes).
+ */
+export class Sync {
+  error: string | null = null;
+  detection: Detection = detectT3();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private running: Promise<void> | null = null;
+  private stopped = true;
+  private lastLogged = "";
+
+  constructor(
+    private store: Store,
+    readonly adapter: AgentAdapter,
+    private opts = { fast: 5_000, slow: 30_000 },
+  ) {}
+
+  start() {
+    this.stopped = false;
+    this.schedule(0);
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+  }
+
+  /** Poll soon (a run was just started). */
+  poke() {
+    if (!this.stopped) this.schedule(this.opts.fast);
+  }
+
+  private working(): boolean {
+    return this.store.list("item").some((i) => i.agentRun?.status === "working");
+  }
+
+  private schedule(delay: number) {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = setTimeout(async () => {
+      await this.tick();
+      if (!this.stopped) this.schedule(this.working() ? this.opts.fast : this.opts.slow);
+    }, delay);
+  }
+
+  /** One pass. Concurrent calls share the same run. Never throws. */
+  tick(): Promise<void> {
+    this.running ??= this.run()
+      .catch((e) => void this.fail(e))
+      .finally(() => (this.running = null));
+    return this.running;
+  }
+
+  /** Log a message once until it changes. Returns it. */
+  private fail(e: unknown): string {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg !== this.lastLogged) console.error(`[sync] ${msg}`);
+    this.lastLogged = msg;
+    return msg;
+  }
+
+  private async run() {
+    if (this.store.getSetting("demo") === "1") return; // demo data never touches the real adapter
+    const { store, adapter } = this;
+
+    try {
+      this.detection = await adapter.detect();
+    } catch {
+      /* keep the last detection */
+    }
+
+    // 1. Projects: upsert keeping spaceId. On error keep the last known list.
+    try {
+      for (const p of await adapter.listProjects()) {
+        const cur = store.get("agentProject", p.id);
+        store.put("agentProject", { ...p, spaceId: cur?.spaceId ?? null });
+      }
+      this.error = null;
+    } catch (e) {
+      this.error = this.fail(e);
+    }
+
+    // 2. Sessions of assigned projects (each project only writes its own sessions).
+    const assigned = store.list("agentProject").filter((p) => p.adapter === adapter.kind && p.spaceId !== null);
+    for (const p of assigned) {
+      try {
+        const fresh = await adapter.listSessions(p.id);
+        const ids = new Set(fresh.map((s) => s.id));
+        for (const old of store.list("agentSession")) {
+          if (old.projectId === p.id && !ids.has(old.id)) store.delete("agentSession", old.id);
+        }
+        fresh.forEach((s) => store.put("agentSession", { ...s, projectId: p.id }));
+      } catch (e) {
+        this.fail(e);
+      }
+    }
+
+    await this.pollRuns();
+    this.syncWaiting(assigned);
+  }
+
+  /** Items sent to the agent: follow the thread; when it ends, bring the item back to the top. */
+  private async pollRuns() {
+    for (const item of this.store.list("item")) {
+      const run = item.agentRun;
+      if (!run || run.status !== "working" || run.adapter !== this.adapter.kind) continue;
+      try {
+        const r = await this.adapter.get(run.sessionId);
+        if (r.status === "working") {
+          this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
+        } else if (ENDED.has(r.status)) {
+          const done = item.state === "done"; // the user already dismissed it: leave it closed
+          this.store.update("item", item.id, {
+            agentRun: { ...run, status: r.status, reply: r.lastReply, url: r.url },
+            state: done ? "done" : "open",
+            snoozedUntil: done ? item.snoozedUntil : null,
+            waitingSince: new Date().toISOString(),
+          });
+        }
+      } catch (e) {
+        this.fail(e);
+      }
+    }
+  }
+
+  /** Sessions that wait on you and are not tied to an item get one agent item, closed when they stop waiting. */
+  private syncWaiting(projects: AgentProject[]) {
+    const { store } = this;
+    const items = store.list("item");
+    for (const p of projects) {
+      for (const s of store.list("agentSession").filter((x) => x.projectId === p.id)) {
+        const id = `agent-${this.adapter.kind}-${s.id}`;
+        const mine = store.get("item", id);
+        if (s.status === "waiting") {
+          if (mine) {
+            // Closed by us earlier and waiting again: bring it back. A dismissed item (still "waiting") stays done.
+            if (mine.state === "done" && mine.agentRun?.status !== "waiting") this.reopen(mine, s);
+          } else if (!items.some((i) => i.agentRun?.sessionId === s.id)) {
+            store.put("item", this.newItem(id, p, s));
+          }
+        } else if (mine && mine.state !== "done" && mine.agentRun?.status === "waiting") {
+          store.update("item", id, { state: "done", agentRun: { ...mine.agentRun, status: s.status } });
+        }
+      }
+    }
+  }
+
+  private reopen(item: Item, s: AgentSession) {
+    this.store.update("item", item.id, {
+      state: "open",
+      snoozedUntil: null,
+      excerpt: s.lastMessage,
+      waitingSince: new Date().toISOString(),
+      agentRun: item.agentRun && { ...item.agentRun, status: "waiting" },
+    });
+  }
+
+  private newItem(id: string, p: AgentProject, s: AgentSession): Item {
+    const at = new Date().toISOString();
+    return {
+      id, spaceId: p.spaceId!, origin: "agent", source: `T3 · ${p.name}`, title: s.title, excerpt: s.lastMessage,
+      url: s.url, waitingSince: at, asksSomething: true, verdict: null, monitorId: null, state: "open",
+      snoozedUntil: null, draft: null,
+      agentRun: { adapter: this.adapter.kind, sessionId: s.id, projectName: p.name, status: "waiting", reply: null, url: s.url, startedAt: at },
+    };
+  }
+}
