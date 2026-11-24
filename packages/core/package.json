@@ -1,0 +1,16 @@
+{
+  "name": "@selfmanager/core",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "dev": "bun --watch src/main.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "build:sidecar": "bun run scripts/build-sidecar.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "1.2.20",
+    "typescript": "5.8.3"
+  }
+}

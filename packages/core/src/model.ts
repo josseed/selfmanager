@@ -1,0 +1,104 @@
+// Domain model shared by the core and (as JSON) the UI.
+
+export type Id = string;
+
+/** A workspace such as "Work" or "Personal". Only the active one shows things and notifies. */
+export interface Space {
+  id: Id;
+  name: string;
+  letter: string; // shown in the sidebar
+  color: string;
+  order: number;
+}
+
+/** One login on one connector (e.g. a Gmail account). A space can have several per kind. */
+export interface Account {
+  id: Id;
+  spaceId: Id;
+  kind: string; // "slack" | "discord" | "google" | community connectors
+  name: string; // workspace, server or email address
+}
+
+/** Something inside an account that can be watched: channel, inbox, label, filter. */
+export interface Place {
+  id: Id;
+  accountId: Id;
+  name: string;
+  kind: "channel" | "inbox" | "label" | "filter" | "dm";
+}
+
+/** A topic you are responsible for, fed by one or more places, with one free-text rule. */
+export interface Monitor {
+  id: Id;
+  spaceId: Id;
+  name: string;
+  rule: string;
+  placeIds: Id[];
+  notify: boolean;
+}
+
+export type Verdict = "work" | "doubt" | "info" | "resolved";
+
+export interface Message {
+  id: Id;
+  accountId: Id;
+  placeId: Id | null;
+  author: string;
+  text: string;
+  at: string; // ISO
+  url: string;
+  threadKey: string; // groups messages of one conversation/thread
+}
+
+export type ItemOrigin = "direct" | "monitor" | "agent";
+export type ItemState = "open" | "done" | "snoozed";
+
+/** Something waiting on you, shown in "Ahora". */
+export interface Item {
+  id: Id;
+  spaceId: Id;
+  origin: ItemOrigin;
+  source: string; // e.g. "Slack · #infra", "Correo", "T3"
+  title: string; // one-line summary written by Claude
+  excerpt: string;
+  url: string | null;
+  waitingSince: string; // ISO: when it started waiting on you
+  asksSomething: boolean; // someone explicitly asks you for something
+  verdict: Verdict | null; // for monitor items
+  monitorId: Id | null;
+  state: ItemState;
+  snoozedUntil: string | null;
+  draft: string | null;
+  agentRun: AgentRun | null; // when sent to an agent (T3)
+}
+
+export interface AgentRun {
+  adapter: string; // "t3"
+  sessionId: string;
+  projectName: string;
+  status: AgentStatus;
+  reply: string | null;
+  url: string;
+  startedAt: string;
+}
+
+export type AgentStatus = "working" | "waiting" | "done" | "failed";
+
+export interface AgentProject {
+  id: Id;
+  adapter: string;
+  name: string;
+  path: string;
+  spaceId: Id | null; // a project belongs to at most one space
+}
+
+export interface AgentSession {
+  id: Id;
+  adapter: string;
+  projectId: Id;
+  title: string;
+  status: AgentStatus;
+  lastMessage: string;
+  updatedAt: string;
+  url: string;
+}

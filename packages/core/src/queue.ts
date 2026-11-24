@@ -1,0 +1,46 @@
+import type { Item } from "./model";
+
+export interface Reason {
+  label: string;
+  weight: number;
+  tone: "urgent" | "info" | "ok";
+}
+
+/** Why an item deserves your attention now. Pure and deterministic so it can be tested. */
+export function reasonsFor(item: Item, now: Date): Reason[] {
+  const r: Reason[] = [];
+  if (item.agentRun?.status === "waiting") r.push({ label: "T3 te pregunta", weight: 90, tone: "urgent" });
+  if (item.agentRun?.status === "failed") r.push({ label: "T3 falló", weight: 60, tone: "urgent" });
+  if (item.agentRun?.status === "done" && item.agentRun.reply) r.push({ label: "T3 respondió", weight: 50, tone: "ok" });
+  if (item.asksSomething) r.push({ label: "Te pide algo", weight: 70, tone: "urgent" });
+  if (item.origin === "monitor" && item.verdict === "work") r.push({ label: "Genera trabajo", weight: 55, tone: "urgent" });
+  if (item.origin === "monitor" && item.verdict === "doubt") r.push({ label: "Dudoso", weight: 25, tone: "info" });
+  const hours = (now.getTime() - Date.parse(item.waitingSince)) / 3_600_000;
+  if (hours >= 1) r.push({ label: `Esperando hace ${hours < 24 ? Math.floor(hours) + " h" : Math.floor(hours / 24) + " d"}`, weight: Math.min(20, Math.round(hours)), tone: "info" });
+  if (item.agentRun?.status === "working") r.push({ label: "En T3", weight: -30, tone: "info" });
+  return r;
+}
+
+export function isVisible(item: Item, now: Date): boolean {
+  if (item.state === "done") return false;
+  if (item.state === "snoozed" && item.snoozedUntil && Date.parse(item.snoozedUntil) > now.getTime()) return false;
+  if (item.origin === "monitor" && (item.verdict === "info" || item.verdict === "resolved")) return false;
+  return true;
+}
+
+export interface QueueEntry {
+  item: Item;
+  reasons: Reason[];
+  score: number;
+}
+
+/** The "Ahora" queue: visible items, best first. */
+export function buildQueue(items: Item[], now = new Date()): QueueEntry[] {
+  return items
+    .filter((i) => isVisible(i, now))
+    .map((item) => {
+      const reasons = reasonsFor(item, now);
+      return { item, reasons, score: reasons.reduce((s, x) => s + x.weight, 0) };
+    })
+    .sort((a, b) => b.score - a.score || a.item.waitingSince.localeCompare(b.item.waitingSince));
+}

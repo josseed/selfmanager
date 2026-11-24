@@ -1,0 +1,10 @@
+node_modules/
+dist/
+target/
+apps/desktop/src-tauri/binaries/sm-core-*
+apps/desktop/src-tauri/gen/
+.DS_Store
+*.log
+.env
+.env.*
+*.bun-build

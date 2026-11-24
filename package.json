@@ -1,0 +1,12 @@
+{
+  "name": "selfmanager",
+  "private": true,
+  "license": "MIT",
+  "scripts": {
+    "dev": "pnpm --filter @selfmanager/desktop tauri dev",
+    "build": "pnpm --filter @selfmanager/desktop tauri build",
+    "core": "pnpm --filter @selfmanager/core dev",
+    "test": "pnpm -r test",
+    "typecheck": "pnpm -r typecheck"
+  }
+}

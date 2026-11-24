@@ -1,0 +1,98 @@
+import type { Item } from "./model";
+import type { Store } from "./store";
+
+const ago = (now: Date, minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
+
+/** Fake data for screenshots, tests and trying the app without connecting anything. */
+export function seedDemo(store: Store, now = new Date()) {
+  const work = store.put("space", { id: "work", name: "Trabajo", letter: "T", color: "#2F5BD3", order: 0 });
+  store.put("space", { id: "personal", name: "Personal", letter: "P", color: "#1F7A4D", order: 1 });
+
+  const slack = store.put("account", { id: "acc-slack", spaceId: work.id, kind: "slack", name: "Acme" });
+  const discord = store.put("account", { id: "acc-discord", spaceId: work.id, kind: "discord", name: "Comunidad Acme" });
+  const mail = store.put("account", { id: "acc-mail", spaceId: work.id, kind: "google", name: "tu@acme.example" });
+  const support = store.put("account", { id: "acc-support", spaceId: work.id, kind: "google", name: "soporte@acme.example" });
+  store.put("account", { id: "acc-mail-p", spaceId: "personal", kind: "google", name: "tu@personal.example" });
+
+  const places = [
+    { id: "pl-pagos", accountId: slack.id, name: "#soporte-pagos", kind: "channel" as const },
+    { id: "pl-alertas", accountId: slack.id, name: "#pagos-alertas", kind: "channel" as const },
+    { id: "pl-bugs", accountId: discord.id, name: "#reportes-de-bugs", kind: "channel" as const },
+    { id: "pl-support", accountId: support.id, name: "Bandeja", kind: "inbox" as const },
+    { id: "pl-incidentes", accountId: slack.id, name: "#incidentes", kind: "channel" as const },
+  ];
+  places.forEach((p) => store.put("place", p));
+
+  store.put("monitor", {
+    id: "mon-pagos", spaceId: work.id, name: "Soporte de pagos", notify: true,
+    placeIds: ["pl-pagos", "pl-alertas", "pl-bugs", "pl-support"],
+    rule: "Es trabajo para mí:\n- Bugs en cobros, reembolsos o facturas\n- Clientes que no pueden pagar\n\nNo es para mí:\n- Dudas de uso que soporte ya sabe responder",
+  });
+  store.put("monitor", {
+    id: "mon-incidentes", spaceId: work.id, name: "Incidentes", notify: true, placeIds: ["pl-incidentes"],
+    rule: "Es trabajo para mí:\n- Incidentes en pagos o login\n\nNo es para mí:\n- Alertas ya reconocidas",
+  });
+
+  store.put("agentProject", { id: "t3-pagos", adapter: "t3", name: "pagos-api", path: "~/code/acme/pagos-api", spaceId: work.id });
+  store.put("agentProject", { id: "t3-web", adapter: "t3", name: "web-app", path: "~/code/acme/web-app", spaceId: work.id });
+  store.put("agentProject", { id: "t3-blog", adapter: "t3", name: "blog", path: "~/personal/blog", spaceId: "personal" });
+
+  const sessions = [
+    { id: "s1", projectId: "t3-pagos", title: "Migrar auth a OAuth", status: "waiting" as const, lastMessage: "¿Uso refresh tokens rotativos o fijos?", updatedAt: ago(now, 8) },
+    { id: "s2", projectId: "t3-web", title: "Test flaky en checkout", status: "working" as const, lastMessage: "Corriendo la suite 20 veces para reproducir…", updatedAt: ago(now, 4) },
+    { id: "s3", projectId: "t3-pagos", title: "¿Cupones listos para el 3?", status: "working" as const, lastMessage: "Revisando el PR de cupones y los tests", updatedAt: ago(now, 2) },
+    { id: "s4", projectId: "t3-pagos", title: "Integrar pasarela de pagos", status: "done" as const, lastMessage: "Listo. Cambié 12 archivos y agregué pruebas de reembolso.", updatedAt: ago(now, 40) },
+  ];
+  sessions.forEach((s) => store.put("agentSession", { ...s, adapter: "t3", url: "https://app.t3.codes/" }));
+
+  const base = { spaceId: work.id, state: "open" as const, snoozedUntil: null, monitorId: null, verdict: null, draft: null, agentRun: null, url: null };
+  const items: Item[] = [
+    {
+      ...base, id: "i-ana", origin: "direct", source: "Slack · DM",
+      title: "Ana necesita la fecha de entrega del módulo de pagos",
+      excerpt: "¿Me confirmas una fecha? Así le respondo al cliente antes del almuerzo.",
+      waitingSince: ago(now, 120), asksSomething: true,
+      draft: "¡Hola Ana! Queda listo el jueves en la mañana: el PR ya pasó los checks y solo falta una review. Te aviso apenas esté en staging.",
+      agentRun: { adapter: "t3", sessionId: "s4", projectName: "pagos-api", status: "done", startedAt: ago(now, 50), url: "https://app.t3.codes/",
+        reply: "El flujo de pagos está completo en feat/pagos. El PR pasó los checks y solo falta una review. Si se aprueba mañana, puede estar en staging el jueves." },
+    },
+    {
+      ...base, id: "i-t3-oauth", origin: "agent", source: "T3 · pagos-api",
+      title: "Migrar auth a OAuth", excerpt: "La sesión te pregunta: ¿uso refresh tokens rotativos o fijos?",
+      waitingSince: ago(now, 8), asksSomething: false,
+      agentRun: { adapter: "t3", sessionId: "s1", projectName: "pagos-api", status: "waiting", reply: null, startedAt: ago(now, 30), url: "https://app.t3.codes/" },
+    },
+    {
+      ...base, id: "i-cobro", origin: "monitor", monitorId: "mon-pagos", verdict: "work", source: "Slack · #soporte-pagos",
+      title: "Cliente reporta un cobro duplicado", excerpt: "Un cliente dice que le cobramos dos veces la suscripción de noviembre.",
+      waitingSince: ago(now, 12), asksSomething: false,
+    },
+    {
+      ...base, id: "i-legal", origin: "direct", source: "Correo",
+      title: "Legal pide firmar el anexo del contrato antes del viernes", excerpt: "Adjuntamos el anexo para tu firma.",
+      waitingSince: ago(now, 300), asksSomething: true,
+    },
+    {
+      ...base, id: "i-cupones", origin: "direct", source: "Slack · #producto",
+      title: "Marcos pregunta si los cupones llegan para el 3", excerpt: "¿El endpoint de cupones llega para el 3?",
+      waitingSince: ago(now, 180), asksSomething: true,
+      agentRun: { adapter: "t3", sessionId: "s3", projectName: "pagos-api", status: "working", reply: null, startedAt: ago(now, 2), url: "https://app.t3.codes/" },
+    },
+    {
+      ...base, id: "i-safari", origin: "monitor", monitorId: "mon-pagos", verdict: "doubt", source: "Discord · #reportes-de-bugs",
+      title: "Botón de pagar deshabilitado en Safari", excerpt: "El botón de pagar se ve deshabilitado en Safari. ¿Les pasa a otros?",
+      waitingSince: ago(now, 120), asksSomething: false,
+    },
+    {
+      ...base, id: "i-latencia", origin: "monitor", monitorId: "mon-pagos", verdict: "info", source: "Slack · #pagos-alertas",
+      title: "Latencia de cobros normalizada", excerpt: "p95 320 ms", waitingSince: ago(now, 180), asksSomething: false,
+    },
+    {
+      ...base, spaceId: "personal", id: "i-personal", origin: "direct", source: "Correo",
+      title: "Confirmar la reserva del sábado", excerpt: "¿Nos confirmas la hora?", waitingSince: ago(now, 60), asksSomething: true,
+    },
+  ];
+  items.forEach((i) => store.put("item", i));
+  store.setSetting("activeSpace", work.id);
+  store.setSetting("demo", "1");
+}

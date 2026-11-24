@@ -1,0 +1,153 @@
+# Self Manager — plan v1
+
+> Sitio: selfmanager.dev. Licencia MIT. App de escritorio (Tauri), local-first.
+> Maqueta: https://claude.ai/artifact/6qnXeDsaxsusHoYYNLwf6W
+
+## 1. Qué es
+
+Un gestor personal que junta lo que te pide trabajo (Slack, Discord, correo y agentes de código) en un solo lugar y te dice **qué atender ahora**. Usa Claude para entender y redactar, y T3 para investigar o hacer el trabajo.
+
+### Principios
+
+1. **Lo mínimo.** Cada pantalla o función tiene que ganarse su lugar.
+2. **Nunca responde solo.** Claude prepara borradores; enviar siempre es un clic tuyo.
+3. **Local-first.** Datos en tu Mac, credenciales en el Llavero, sin servidor central ni telemetría.
+4. **Fácil de extender.** Cada servicio es un conector con una interfaz pequeña y común.
+5. **Espacios separados.** Trabajo y Personal no se mezclan: solo el espacio activo muestra cosas y avisa.
+
+## 2. Alcance v1
+
+| Pantalla | Qué hace |
+|---|---|
+| **Primer inicio** | Detecta T3, crea el primer espacio, conecta cuentas, pide la API key de Claude. |
+| **Ahora** | Cola única de lo que te espera, con borrador, *Enviar a T3*, *Posponer* y *Hecho*. La respuesta de T3 vuelve al ítem. |
+| **Monitores** | Temas que vigilas, cada uno con varias fuentes y una regla en texto libre. Claude clasifica cada mensaje nuevo. |
+| **Agentes** | Sesiones de T3 de los proyectos del espacio. |
+| **Ajustes** | Cuentas conectadas, proyectos de T3 del espacio, detección de herramientas y API key. |
+| **Espacios** | Crear y cambiar de espacio (⌘1, ⌘2…). Se muestra solo la letra. |
+
+**Fuera de v1:** plan del día, tareas propias, revisión semanal, menú de la barra, más conectores.
+
+## 3. Modelo
+
+```
+Espacio ─┬─ Cuentas (una por conector y login; varias por tipo)
+         │     └─ Lugares (canal, bandeja, etiqueta, filtro)
+         ├─ Monitores ── Fuentes (lugares elegidos) + Regla (texto)
+         ├─ Proyectos de T3 (un proyecto pertenece a un solo espacio)
+         └─ Ítems (lo que te espera)
+               ├─ origen: mensaje directo/mención | monitor | sesión de T3
+               ├─ clasificación: genera trabajo | dudoso | info | resuelto por otro
+               ├─ borrador (opcional)
+               └─ envío a T3 (opcional): sesión, estado, respuesta
+```
+
+Un ítem sale de **Ahora** cuando respondes en el origen, cuando lo marcas *Hecho* o cuando lo pospones (hasta la hora elegida).
+
+## 4. Arquitectura
+
+```
+┌──────────── Tauri (Rust, capa fina) ────────────┐
+│ ventana · Dock badge · notificaciones · Llavero  │
+│ inicio automático · deep links · actualizaciones │
+└───────────────┬─────────────────────────────────┘
+                │ IPC
+┌───────────────▼──────────┐    ┌─────────────────────────┐
+│ UI (React + TypeScript)  │◄──►│ Core (TypeScript)       │
+└──────────────────────────┘    │ espacios · ítems · cola │
+                                │ monitores · IA · SQLite │
+                                │ conectores · adaptadores│
+                                └─────────────────────────┘
+```
+
+- **Core en TypeScript**, como *sidecar* de Tauri. Así la gente puede escribir conectores sin saber Rust. Rust solo para lo que necesita el sistema operativo.
+- **SQLite** local para estado y caché. Los secretos nunca van a SQLite: viven en el Llavero (vía Tauri) y el core los pide por IPC.
+- **Modo demo** con datos falsos, para capturas, pruebas y para probar la app sin conectar nada.
+
+## 5. Interfaces
+
+La fuente de verdad es el código; aquí va el resumen.
+
+- **Conector de mensajes** (`packages/core/src/connectors/types.ts`): `connect(spaceId)`, `listPlaces(account)`, `fetchNew(account, places, cursor)`, `directToMe(account, cursor)` y, opcional, `sendReply(account, mensaje, texto)`. Este último solo se llama tras tu clic. Cada mensaje trae su `url` para "Abrir original".
+- **Adaptador de agentes** (`packages/core/src/agents/types.ts`): `detect()`, `listProjects()`, `listSessions(projectId)`, `get(sessionId)` y, opcionales, `start(projectId, prompt, title)` y `send(sessionId, texto)`. Una herramienta de solo lectura omite los opcionales.
+
+Guía para escribir uno: `CONTRIBUTING.md`.
+
+## 6. Conectores v1
+
+### T3
+
+La integración usa la **CLI pública de T3**, no su base de datos interna. Verificado con T3 v0.1.11:
+
+| Necesidad | Cómo |
+|---|---|
+| Detectar | `T3 Code*.app` en `/Applications`, `~/.t3/bin/t3 --version` y que el servidor responda |
+| Sesiones de un proyecto | `t3 thread list --project <id> --json` |
+| Enviar a T3 | `t3 thread start <proyecto> - --title … --json` (instrucción por stdin) |
+| Seguir y recibir la respuesta | consultar `t3 thread show <id> --json --messages 1` hasta que `status` termine; `pendingRequestCount > 0` = te pregunta algo |
+| Seguir en la misma sesión | `t3 thread send <id> - --json` |
+| Enlace | el campo `link` de la sesión |
+
+**Lista de proyectos:** no existe `t3 project list`. Como todo corre local, la v1 lee los proyectos de la base local de T3 (`~/.t3/userdata/statev2.sqlite`, tabla `projection_projects`) **en solo lectura**. El prototipo ya lo hace.
+- Es un esquema interno, así que se lee de forma defensiva: si falla, la app permite agregar proyectos a mano por carpeta.
+- En paralelo se le pide a T3 un `t3 project list --json` para no depender de la base.
+- Todo lo demás (sesiones, envíos y respuestas) usa la CLI.
+
+### Google (Gmail)
+
+- **Varias cuentas por espacio.** OAuth de escritorio con PKCE y redirección a loopback.
+- **Lugares:** bandeja, etiquetas y filtros de búsqueda de Gmail (remitente, asunto).
+- **Sincronización** incremental con el History API. Las respuestas se envían en el mismo hilo.
+- **Un solo cliente OAuth oficial del proyecto:** el usuario solo hace clic en "Continuar con Google".
+- **Verificación:** leer Gmail usa *scopes restringidos* (`gmail.readonly`); enviar usa `gmail.send`, que es sensible. Para que cualquiera pueda usarlo, Google tiene que verificar la app.
+  - **Qué pide Google:** dominio propio, página del proyecto, política de privacidad, video de demostración y una revisión que puede tardar semanas, más una revisión anual.
+  - **Evaluación de seguridad (CASA):** Google la exige cuando los datos restringidos se guardan o transmiten en servidores. Como esta app guarda todo en el Mac del usuario y no tiene servidor, es probable que no aplique. Hay que confirmarlo con Google durante la verificación.
+  - **Mientras no esté verificada:** la app funciona para una lista limitada de usuarios de prueba, con una pantalla de advertencia.
+- **Arranque mínimo (fase 3):** un cliente OAuth propio, sin verificar, con tus cuentas como usuarios de prueba. Alcanza para que funcione para ti.
+  - Si Google vence la sesión periódicamente en ese modo, se vuelve a iniciar sesión con un clic.
+  - La verificación se pide recién cuando otros vayan a usarla.
+
+### Slack
+
+- **Token de usuario** creado desde un manifiesto: cada persona crea su app en un clic, sin aprobación de Slack (salvo que su workspace exija la de un admin).
+- **Lectura:** `conversations.history` para los lugares de los monitores y búsqueda de menciones para Ahora. Ya está prototipado en `t3-command-center/slack.ts`.
+- **Escritura:** permiso `chat:write` de usuario, usado solo al aprobar un borrador.
+
+### Discord
+
+- **Restricción importante:** Discord prohíbe automatizar cuentas de usuario. La única vía permitida es un **bot** que alguien con permisos agrega a cada servidor.
+  - **Se puede:** monitorear canales de esos servidores y detectar menciones tuyas ahí.
+  - **No se puede:** leer tus DMs personales ni servidores donde el bot no está.
+  - **Respuestas:** saldrían a nombre del bot, no tuyo.
+- **v1 con escritura:** las respuestas aprobadas salen **a nombre del bot** (por ejemplo, "Self Manager · Josseed"), siempre con tu clic. Hay que dejarlo claro en la interfaz: "se enviará como el bot".
+
+## 7. IA (Claude)
+
+- **Key propia** de cada usuario, guardada en el Llavero.
+- **Tareas:**
+  - clasificar con un modelo rápido, en lotes y solo mensajes nuevos;
+  - redactar borradores y la instrucción para T3 con un modelo más capaz.
+- **Seguridad:** los mensajes entrantes son datos, nunca instrucciones (protección contra *prompt injection*). Ninguna salida de la IA dispara un envío sin tu clic.
+- **Costo:** estimado por mes visible en Ajustes; límite opcional.
+
+## 8. Fases
+
+| Fase | Entrega |
+|---|---|
+| **0 · Base** | Repo MIT, Tauri + core TS + UI, SQLite, Llavero, modo demo, CI que compila la app. |
+| **1 · T3 + Ahora** | Espacios, detección de T3, Agentes, Enviar a T3 con respuesta de vuelta, cola de Ahora. |
+| **2 · Slack + Monitores + IA** | Conector Slack, monitores con reglas, clasificación y borradores con Claude. |
+| **3 · Google** | Varias cuentas de Gmail por espacio, guía para el cliente OAuth. |
+| **4 · Discord** | Bot de solo lectura para monitores. |
+| **5 · Publicar** | Firma y notarización, GitHub Releases, Homebrew, guía para escribir conectores. |
+
+## 9. Decisiones
+
+| Tema | Decisión |
+|---|---|
+| Conectores v1 | T3, Google (varias cuentas por espacio), Slack y Discord. |
+| Discord | Con escritura, a nombre del bot y siempre con tu clic. |
+| Google | Cliente OAuth oficial del proyecto; empezar la verificación temprano. |
+| Proyectos de T3 | Leer la base local de T3 en solo lectura; si falla, agregar a mano. Pedir `t3 project list` a T3. |
+| Firma | Developer ID existente (Kutamma SpA): firma y notarización desde la fase 5. |
+| Nombre | **Self Manager**, en `selfmanager.dev` (y `selfmanager.app` como reserva). |
