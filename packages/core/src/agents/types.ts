@@ -21,3 +21,8 @@ export interface AgentAdapter {
   send?(sessionId: string, text: string): Promise<void>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;
 }
+
+// Wave 1: agents/t3.ts exports `t3Adapter: AgentAdapter` (kind "t3") alongside `detectT3()`.
+// Status mapping from `t3 thread show --json`: running → "working"; pendingRequestCount > 0 →
+// "waiting"; finished OK → "done"; error → "failed". Adapters throw on CLI/IO errors; callers
+// turn that into AppState.agents.error instead of crashing.
