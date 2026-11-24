@@ -27,3 +27,17 @@ export function detectT3(): Detection {
     detail: apps[0] ?? (cli ? "CLI en ~/.t3/bin/t3" : undefined),
   };
 }
+
+// Wave 1 stub: replaced by the real CLI-backed adapter.
+import type { AgentAdapter } from "./types";
+const notYet = () => Promise.reject(new Error("t3Adapter: no implementado"));
+export const t3Adapter: AgentAdapter = {
+  kind: "t3",
+  displayName: "T3 Code",
+  detect: async () => detectT3(),
+  listProjects: notYet,
+  listSessions: notYet,
+  start: notYet,
+  send: notYet,
+  get: notYet,
+};
