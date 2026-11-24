@@ -1,28 +1,18 @@
-// Contract between the UI and the core. The Tauri shell starts the core sidecar and
-// exposes its address through the `core_endpoint` command. In a plain browser (vite dev
-// without Tauri) set VITE_SM_URL and VITE_SM_TOKEN to a core started with `pnpm core`.
-import type { Item, Monitor, Account, AgentProject, AgentSession } from "@selfmanager/core/src/model";
+// Contract between the UI and the core (types live in packages/core/src/contract.ts). The Tauri
+// shell starts the core sidecar and exposes its address through the `core_endpoint` command. In a
+// plain browser (vite dev without Tauri) set VITE_SM_URL and VITE_SM_TOKEN to a core started
+// with `pnpm core`.
+import type { Item, Account, AgentProject, AgentSession, AgentRun, AgentStatus } from "@selfmanager/core/src/model";
 import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
+import type {
+  AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
+} from "@selfmanager/core/src/contract";
 
-export type { Item, QueueEntry, Account, AgentProject, AgentSession, Detection };
-
-export interface MonitorView extends Monitor {
-  sources: { placeId: string; name: string; accountKind: string; accountName: string }[];
-  counts: { work: number; doubt: number };
-  messages: Item[];
-}
-
-export interface AppState {
-  demo: boolean;
-  spaces: { id: string; name: string; letter: string; color: string }[];
-  activeSpaceId: string;
-  queue: QueueEntry[];
-  monitors: MonitorView[];
-  accounts: Account[];
-  agents: { projects: AgentProject[]; sessions: AgentSession[] };
-  tools: { t3: Detection };
-}
+export type {
+  Item, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
+  AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
+};
 
 type Endpoint = { url: string; token: string };
 let endpoint: Promise<Endpoint> | null = null;
@@ -46,9 +36,18 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   return (await res.json()) as T;
 }
 
+const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: "POST", body });
+const enc = encodeURIComponent;
+
 export const api = {
   state: () => call<AppState>("/state"),
-  switchSpace: (id: string) => call<AppState>("/space", { method: "POST", body: { id } }),
-  itemAction: (id: string, body: { action: "done" | "snooze" | "reopen" | "draft"; until?: string; draft?: string }) =>
-    call<Item>(`/items/${encodeURIComponent(id)}`, { method: "POST", body }),
+  switchSpace: (id: string) => post<AppState>("/space", { id }),
+  createSpace: (body: CreateSpaceReq) => post<AppState>("/spaces", body),
+  updateSpace: (id: string, body: UpdateSpaceReq) => post<AppState>(`/spaces/${enc(id)}`, body),
+  loadDemo: () => post<AppState>("/demo", {}),
+  assignProject: (id: string, assign: boolean) => post<AppState>(`/agents/projects/${enc(id)}`, { assign }),
+  refreshAgents: () => post<AppState>("/agents/refresh", {}),
+  itemAction: (id: string, body: ItemActionReq) => post<Item>(`/items/${enc(id)}`, body),
+  sendToAgent: (id: string, body: SendToAgentReq) => post<Item>(`/items/${enc(id)}/agent`, body),
+  agentReply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/agent/reply`, { text } satisfies AgentReplyReq),
 };

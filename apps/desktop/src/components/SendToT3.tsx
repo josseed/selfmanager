@@ -1,0 +1,74 @@
+import { useState } from "react";
+import { api, type AppState, type Item } from "@/api";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Input, Select } from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
+
+const LAST_KEY = "sm.lastAgentProject";
+const lastUsed = () => { try { return localStorage.getItem(LAST_KEY); } catch { return null; } };
+const remember = (id: string) => { try { localStorage.setItem(LAST_KEY, id); } catch { /* optional */ } };
+
+/** "Enviar a T3": nothing leaves until the user presses the button. */
+export function SendToT3({ item, state, open, onOpenChange, onSent }: {
+  item: Item; state: AppState; open: boolean; onOpenChange: (v: boolean) => void; onSent: () => void;
+}) {
+  const projects = state.agents.projects;
+  const last = lastUsed();
+  const [projectId, setProjectId] = useState(projects.find((p) => p.id === last)?.id ?? projects[0]?.id ?? "");
+  const [title, setTitle] = useState(item.title);
+  const [prompt, setPrompt] = useState([item.title, item.excerpt].filter(Boolean).join("\n\n"));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await api.sendToAgent(item.id, { projectId, prompt: prompt.trim(), title: title.trim() || undefined });
+      remember(projectId);
+      onOpenChange(false);
+      onSent();
+    } catch {
+      setError("No se pudo enviar a T3.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-[520px]">
+        <DialogHeader>
+          <DialogTitle>Enviar a T3</DialogTitle>
+          <DialogDescription>Se abre una sesión nueva en el proyecto que elijas. Revisa el texto antes de enviar.</DialogDescription>
+        </DialogHeader>
+        {projects.length === 0 ? (
+          <p className="text-muted-foreground">Este espacio no tiene proyectos de T3. Agrégalos en Ajustes.</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              Proyecto
+              <Select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </Select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              Título
+              <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+            </label>
+            <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+              Mensaje
+              <Textarea value={prompt} rows={7} onChange={(e) => setPrompt(e.target.value)} />
+            </label>
+          </div>
+        )}
+        {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+        <DialogFooter>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
+          <Button disabled={busy || !projectId || prompt.trim() === ""} onClick={send}>Enviar a T3</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

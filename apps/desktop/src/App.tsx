@@ -4,6 +4,7 @@ import { Ahora } from "./screens/Ahora";
 import { Monitores } from "./screens/Monitores";
 import { Agentes } from "./screens/Agentes";
 import { Ajustes } from "./screens/Ajustes";
+import { Inicio } from "./screens/Inicio";
 import { Sidebar } from "@/components/Sidebar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { VIEWS, type View } from "@/views";
@@ -41,9 +42,17 @@ export function App() {
   useEffect(() => {
     alive.current = true;
     void refresh();
-    const t = setInterval(refresh, 5000);
-    return () => { alive.current = false; clearInterval(t); };
+    const onFocus = () => void refresh();
+    window.addEventListener("focus", onFocus);
+    return () => { alive.current = false; window.removeEventListener("focus", onFocus); };
   }, [refresh]);
+
+  // Poll fast while T3 is working on something sent from Ahora, slowly otherwise.
+  const working = state?.queue.some((q) => q.item.agentRun?.status === "working") ?? false;
+  useEffect(() => {
+    const t = setInterval(refresh, working ? 3000 : 15000);
+    return () => clearInterval(t);
+  }, [refresh, working]);
 
   const queue = useMemo(() => state?.queue ?? [], [state]);
   const hero = queue.find((q) => q.item.id === selected) ?? queue[0];
@@ -114,7 +123,14 @@ export function App() {
     );
   }
 
-  const space = state.spaces.find((s) => s.id === state.activeSpaceId);
+  if (state.needsSetup) {
+    return (
+      <div className="flex h-full flex-col">
+        {banner}
+        <div className="min-h-0 flex-1"><Inicio state={state} onState={(s) => { setState(s); setView("ahora"); }} /></div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full flex-col">
@@ -122,10 +138,10 @@ export function App() {
       <div className="flex min-h-0 flex-1">
         <Sidebar state={state} view={view} setView={setView} onSwitchSpace={switchSpace} openPalette={() => setPalette(true)} />
         <main className="flex min-w-0 flex-1 flex-col bg-background">
-          {view === "ahora" && <Ahora state={state} ctl={ctl} />}
+          {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
           {view === "monitores" && <Monitores state={state} />}
           {view === "agentes" && <Agentes state={state} />}
-          {view === "ajustes" && <Ajustes state={state} space={space?.name ?? ""} />}
+          {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>
       </div>
       <CommandPalette open={palette} setOpen={setPalette} state={state} ctl={ctl} setView={setView} onSwitchSpace={switchSpace} />
