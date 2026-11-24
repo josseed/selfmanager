@@ -1,0 +1,1 @@
+{"thread":{"threadId":"thread-1","projectId":"proj-1","title":"Tarea de ejemplo","link":"https://app.t3.codes/threads/env/thread-1","status":"running","activeRunId":"run:1","pendingRequestCount":1,"archived":false,"updatedAt":"2026-11-24T01:00:00.000Z"},"messages":[{"role":"user","text":"pregunta"},{"role":"assistant","text":"Respuesta de ejemplo"}]}

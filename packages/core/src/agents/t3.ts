@@ -1,7 +1,9 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Detection } from "./types";
+import { Database } from "bun:sqlite";
+import type { AgentProject, AgentSession, AgentStatus } from "../model";
+import type { AgentAdapter, Detection } from "./types";
 
 // T3 adapter. Phase 0 only detects T3; sessions, sending and replies arrive in phase 1
 // through T3's public CLI (`t3 thread start/send/show/list --json`).
@@ -28,16 +30,144 @@ export function detectT3(): Detection {
   };
 }
 
-// Wave 1 stub: replaced by the real CLI-backed adapter.
-import type { AgentAdapter } from "./types";
-const notYet = () => Promise.reject(new Error("t3Adapter: no implementado"));
-export const t3Adapter: AgentAdapter = {
-  kind: "t3",
-  displayName: "T3 Code",
-  detect: async () => detectT3(),
-  listProjects: notYet,
-  listSessions: notYet,
-  start: notYet,
-  send: notYet,
-  get: notYet,
-};
+export const T3_DB = join(homedir(), ".t3/userdata/statev2.sqlite");
+const TIMEOUT_MS = 15_000;
+
+export interface T3Options {
+  cli?: string;
+  db?: string;
+  timeoutMs?: number;
+}
+
+type Json = Record<string, unknown>;
+
+async function run(cli: string, args: string[], stdin: string | undefined, timeoutMs: number): Promise<string> {
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    proc = Bun.spawn([cli, ...args], {
+      stdin: stdin === undefined ? "ignore" : new TextEncoder().encode(stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+      env: process.env,
+      timeout: timeoutMs,
+      killSignal: "SIGKILL",
+    });
+  } catch (e) {
+    throw new Error(`No se pudo ejecutar la CLI de T3 (${cli}): ${(e as Error).message}`);
+  }
+  const [out, err, code] = await Promise.all([
+    new Response(proc.stdout as ReadableStream).text(),
+    new Response(proc.stderr as ReadableStream).text(),
+    proc.exited,
+  ]);
+  if (code !== 0) {
+    const why = proc.signalCode ? `se agotó el tiempo (${timeoutMs} ms)` : `salió con código ${code}`;
+    throw new Error(`t3 ${args.slice(0, 2).join(" ")} ${why}: ${err.trim() || out.trim()}`);
+  }
+  return out;
+}
+
+async function runJson(cli: string, args: string[], stdin: string | undefined, timeoutMs: number): Promise<unknown> {
+  const out = await run(cli, args, stdin, timeoutMs);
+  try {
+    return JSON.parse(out);
+  } catch {
+    throw new Error(`Respuesta inválida de t3 ${args.slice(0, 2).join(" ")}: ${out.slice(0, 200)}`);
+  }
+}
+
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
+
+/** Maps a T3 thread (from `thread show`/`thread list`) to our status. Seen statuses: completed, idle, running, waiting. */
+export function mapT3Status(thread: Json): AgentStatus {
+  const status = str(thread.status).toLowerCase();
+  if (Number(thread.pendingRequestCount ?? 0) > 0 || status === "waiting") return "waiting";
+  if (["error", "failed", "failure"].includes(status)) return "failed";
+  if (["running", "starting", "in_progress", "in progress", "working", "pending"].includes(status) || thread.activeRunId) {
+    return "working";
+  }
+  return "done"; // completed, idle, interrupted...
+}
+
+function toSession(t: Json, fallbackProject = ""): AgentSession {
+  return {
+    id: str(t.threadId),
+    adapter: "t3",
+    projectId: str(t.projectId) || fallbackProject,
+    title: str(t.title),
+    status: mapT3Status(t),
+    lastMessage: "",
+    updatedAt: str(t.updatedAt) || str(t.createdAt),
+    url: str(t.link),
+  };
+}
+
+function readProjects(dbPath: string): Omit<AgentProject, "spaceId">[] {
+  const unreadable = (why: string) =>
+    new Error(`No se pudo leer la base de proyectos de T3 (${dbPath}): ${why}. Agrega el proyecto a mano por carpeta.`);
+  if (!existsSync(dbPath)) throw unreadable("no existe");
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.run("PRAGMA busy_timeout = 3000");
+    db.run("PRAGMA query_only = ON");
+    const cols = new Set((db.query("PRAGMA table_info(projection_projects)").all() as { name: string }[]).map((c) => c.name));
+    const idCol = ["project_id", "id"].find((c) => cols.has(c));
+    const nameCol = ["title", "name"].find((c) => cols.has(c));
+    const pathCol = ["workspace_root", "path"].find((c) => cols.has(c));
+    if (!idCol || !nameCol || !pathCol) throw new Error("la tabla projection_projects no tiene las columnas esperadas");
+    const where = ["deleted_at", "archived_at"].filter((c) => cols.has(c)).map((c) => `${c} IS NULL`);
+    const sql = `SELECT ${idCol} AS id, ${nameCol} AS name, ${pathCol} AS path FROM projection_projects${where.length ? ` WHERE ${where.join(" AND ")}` : ""}`;
+    const rows = db.query(sql).all() as { id: string; name: string; path: string }[];
+    return rows.map((r) => ({ id: String(r.id), adapter: "t3", name: String(r.name), path: String(r.path) }));
+  } catch (e) {
+    const msg = (e as Error).message;
+    throw unreadable(/locked|busy/i.test(msg) ? "la base está bloqueada" : msg);
+  } finally {
+    db?.close();
+  }
+}
+
+export function createT3Adapter(opts: T3Options = {}): AgentAdapter {
+  const cli = opts.cli ?? process.env.SM_T3_CLI ?? T3_CLI;
+  const dbPath = opts.db ?? process.env.SM_T3_DB ?? T3_DB;
+  const ms = opts.timeoutMs ?? TIMEOUT_MS;
+
+  const show = async (id: string): Promise<Json> =>
+    (await runJson(cli, ["thread", "show", id, "--json", "--messages", "1"], undefined, ms)) as Json;
+
+  return {
+    kind: "t3",
+    displayName: "T3 Code",
+    detect: async () => detectT3(),
+    listProjects: async () => readProjects(dbPath),
+    async listSessions(projectId) {
+      const data = await runJson(cli, ["thread", "list", "--project", projectId, "--json"], undefined, ms);
+      if (!Array.isArray(data)) throw new Error("Respuesta inesperada de t3 thread list");
+      return (data as Json[]).map((t) => toSession(t, projectId));
+    },
+    async start(projectId, prompt, title) {
+      const data = (await runJson(cli, ["thread", "start", projectId, "-", "--title", title, "--json"], prompt, ms)) as Json;
+      const inner = (data.thread ?? data) as Json;
+      const id = str(inner.threadId) || str(inner.id) || str(data.threadId);
+      if (!id) throw new Error("t3 thread start no devolvió el id de la sesión");
+      const shown = await show(id);
+      const t = (shown.thread ?? inner) as Json;
+      const s = toSession({ ...inner, ...t }, projectId);
+      return { ...s, id, title: s.title || title };
+    },
+    async send(sessionId, text) {
+      await runJson(cli, ["thread", "send", sessionId, "-", "--json"], text, ms);
+    },
+    async get(sessionId) {
+      const data = await show(sessionId);
+      const thread = (data.thread ?? data) as Json;
+      const messages = Array.isArray(data.messages) ? (data.messages as Json[]) : [];
+      const reply = [...messages].reverse().find((m) => m.role === "assistant");
+      return { status: mapT3Status(thread), lastReply: reply ? str(reply.text) : null, url: str(thread.link) };
+    },
+  };
+}
+
+export const t3Adapter: AgentAdapter = createT3Adapter();
+
