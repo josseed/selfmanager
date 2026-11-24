@@ -57,6 +57,10 @@ export class Store {
     return rows.map((r) => JSON.parse(r.json) as Kinds[K]);
   }
 
+  delete(kind: Kind, id: string) {
+    this.db.query(`DELETE FROM docs WHERE kind = ?1 AND id = ?2`).run(kind, id);
+  }
+
   update<K extends Kind>(kind: K, id: string, patch: Partial<Kinds[K]>): Kinds[K] | null {
     const cur = this.get(kind, id);
     if (!cur) return null;
