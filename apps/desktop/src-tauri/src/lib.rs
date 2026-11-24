@@ -97,6 +97,7 @@ fn kill_core(app: &tauri::AppHandle) {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![core_endpoint, set_badge])
         .setup(|app| {
             let (tx, rx) = watch::channel(None);
