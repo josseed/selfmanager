@@ -84,7 +84,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[600px]">
         <DialogHeader>
           <DialogTitle>{monitor ? "Editar monitor" : "Nuevo monitor"}</DialogTitle>
-          <DialogDescription>Claude lee cada mensaje nuevo de las fuentes y lo clasifica según tu regla. No responde nada.</DialogDescription>
+          <DialogDescription>La IA lee cada mensaje nuevo de las fuentes y lo clasifica según tu regla. No responde nada.</DialogDescription>
         </DialogHeader>
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1 text-xs text-muted-foreground">

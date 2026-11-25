@@ -101,7 +101,7 @@ export function Sidebar({ state, view, setView, onSwitchSpace, openPalette }: Pr
         <Separator className="mb-1" />
         <span className="flex items-center gap-2"><Dot tone="ok" />{n} {n === 1 ? "cuenta conectada" : "cuentas conectadas"}</span>
         <span className="flex items-center gap-2"><Dot tone={t3.running ? "ok" : t3.installed ? "warn" : "off"} />{t3Text}</span>
-        <span className="pl-3.5">IA: Claude · nunca responde solo</span>
+        <span className="pl-3.5">IA: nunca responde solo</span>
       </div>
     </nav>
   );

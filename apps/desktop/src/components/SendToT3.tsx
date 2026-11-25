@@ -27,7 +27,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
   const generate = async () => {
     setGenerating(true);
     setError(null);
-    try { setPrompt((await api.agentPrompt(item.id)).prompt); } catch { setError("No se pudo generar con Claude."); } finally { setGenerating(false); }
+    try { setPrompt((await api.agentPrompt(item.id)).prompt); } catch { setError("No se pudo generar con IA."); } finally { setGenerating(false); }
   };
 
   const send = async () => {
@@ -69,12 +69,12 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
               <span className="flex items-center">
                 Mensaje
-                {state.ai.configured ? (
-                  <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={generating} onClick={generate}><Sparkles />{generating ? "Generando…" : "Generar con Claude"}</Button>
+                {state.ai.ready ? (
+                  <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={generating} onClick={generate}><Sparkles />{generating ? "Generando…" : "Generar con IA"}</Button>
                 ) : (
                   <Tooltip>
-                    <TooltipTrigger asChild><span tabIndex={0} className="ml-auto"><Button type="button" variant="ghost" size="xs" disabled><Sparkles />Generar con Claude</Button></span></TooltipTrigger>
-                    <TooltipContent>Configura tu API key de Claude en Ajustes</TooltipContent>
+                    <TooltipTrigger asChild><span tabIndex={0} className="ml-auto"><Button type="button" variant="ghost" size="xs" disabled><Sparkles />Generar con IA</Button></span></TooltipTrigger>
+                    <TooltipContent>Elige una IA en Ajustes</TooltipContent>
                   </Tooltip>
                 )}
               </span>

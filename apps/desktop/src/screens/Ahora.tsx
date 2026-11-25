@@ -168,7 +168,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
       const next = it.draft ?? "";
       saved.current = next; // the core already stored it
       setDraft(next);
-    } catch { setError("No se pudo redactar con Claude."); } finally { setDrafting(false); }
+    } catch { setError("No se pudo redactar con IA."); } finally { setDrafting(false); }
   };
 
   const send = async () => {
@@ -186,8 +186,8 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
   };
 
   const draftBtn = (
-    <Button variant="outline" disabled={!state.ai.configured || drafting} onClick={generate}>
-      <Sparkles />{drafting ? "Redactando…" : "Redactar con Claude"}
+    <Button variant="outline" disabled={!state.ai.ready || drafting} onClick={generate}>
+      <Sparkles />{drafting ? "Redactando…" : "Redactar con IA"}
     </Button>
   );
 
@@ -214,16 +214,16 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
               <label htmlFor="reply" className="text-xs font-medium text-muted-foreground">Respuesta</label>
               {message && (
                 <span className="ml-auto">
-                  {state.ai.configured ? draftBtn : (
+                  {state.ai.ready ? draftBtn : (
                     <Tooltip>
                       <TooltipTrigger asChild><span tabIndex={0}>{draftBtn}</span></TooltipTrigger>
-                      <TooltipContent>Configura tu API key de Claude en Ajustes</TooltipContent>
+                      <TooltipContent>Elige una IA en Ajustes</TooltipContent>
                     </Tooltip>
                   )}
                 </span>
               )}
             </div>
-            <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={message ? "Escribe tu respuesta o pídele un borrador a Claude…" : undefined} />
+            <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={message ? "Escribe tu respuesta o pídele un borrador a la IA…" : undefined} />
             <span className="text-[11px] text-muted-foreground">Borrador: nunca se envía solo</span>
             {asBot && (
               <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>

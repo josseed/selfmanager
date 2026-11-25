@@ -2,7 +2,8 @@ import { useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, type AppState } from "../api";
 import { ConnectDialog, type ConnectorEntry } from "@/components/ConnectDialog";
-import { Input } from "@/components/ui/field";
+import { AiSelect, AiLoginHint } from "@/components/AiSelect";
+import { openExternal } from "@/lib/open";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { kindLabel, kindMark } from "../util";
 import { PageHeader } from "@/components/PageHeader";
@@ -43,7 +44,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
           {space && <SpaceSection key={space.id} space={space} busy={busy} run={run} />}
 
           <Cuentas state={state} busy={busy} run={run} />
-          <ClaudeSection state={state} busy={busy} run={run} />
+          <AiSection state={state} busy={busy} run={run} />
 
           <section>
             <div className="mb-1.5 flex items-center gap-2 px-1">
@@ -176,51 +177,37 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
   );
 }
 
-const usd = (n: number) => `US$ ${n.toFixed(2).replace(".", ",")}`;
-
-function ClaudeSection({ state, busy, run }: { state: AppState; busy: boolean; run: Run }) {
+function AiSection({ state, busy, run }: { state: AppState; busy: boolean; run: Run }) {
   const { ai } = state;
-  const [key, setKey] = useState("");
-  const [limit, setLimit] = useState(ai.monthLimitUsd === null ? "" : String(ai.monthLimitUsd));
-  const parsed = limit.trim() === "" ? null : Number(limit.replace(",", "."));
-  const limitValid = parsed === null || (Number.isFinite(parsed) && parsed >= 0);
-  const limitDirty = parsed !== ai.monthLimitUsd;
+  const anyInstalled = ai.providers.some((p) => p.installed);
+  const link = (url: string) => (
+    <a href={url} className="underline underline-offset-2" onClick={(e) => { e.preventDefault(); void openExternal(url); }}>{url}</a>
+  );
   return (
     <section>
       <div className="mb-1.5 flex items-baseline gap-2 px-1">
-        <h2 className="text-[13px] font-medium">Claude</h2>
+        <h2 className="text-[13px] font-medium">IA</h2>
         <span className="text-xs text-muted-foreground">Clasifica, resume y redacta borradores. Nunca envía.</span>
       </div>
       <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
-        <Row k="API key">
-          {ai.configured ? (
-            <>
-              <span className="text-success">Configurada</span>
-              <Button variant="ghost" size="xs" disabled={busy} onClick={() => run(() => api.setAiKey({ key: "" }))}>Quitar</Button>
-            </>
-          ) : (
-            <form
-              autoComplete="off"
-              className="flex w-full max-w-[360px] gap-2"
-              onSubmit={(e) => {
-                e.preventDefault();
-                const k = key.trim();
-                if (!k) return;
-                setKey("");
-                void run(() => api.setAiKey({ key: k }));
-              }}
-            >
-              <Input type="password" autoComplete="off" spellCheck={false} value={key} onChange={(e) => setKey(e.target.value)} placeholder="sk-ant-…" aria-label="API key de Claude" />
-              <Button type="submit" variant="outline" disabled={busy || !key.trim()}>Guardar</Button>
-            </form>
-          )}
-        </Row>
-        <Row k="Costo"><span className="tabular-nums">{usd(ai.monthCostUsd)} este mes</span></Row>
-        <Row k="Límite mensual">
-          <Input className="w-24" inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} placeholder="Sin límite" aria-label="Límite mensual en dólares" />
-          <span className="text-xs text-muted-foreground">US$</span>
-          {limitDirty && <Button variant="outline" size="xs" disabled={busy || !limitValid} onClick={() => run(() => api.setAiKey({ monthLimitUsd: parsed }))}>Guardar</Button>}
-        </Row>
+        {!anyInstalled ? (
+          <p className="px-3 py-2.5 text-muted-foreground">
+            Self Manager usa tu Claude Code o Codex ya instalado (sin claves de API). Instala {link("https://claude.com/claude-code")} o {link("https://developers.openai.com/codex")} e inicia sesión.
+          </p>
+        ) : (
+          <>
+            <Row k="Este espacio">
+              <AiSelect label="IA de este espacio" inherit ai={ai} value={ai.spaceChoice} disabled={busy} onChange={(c) => run(() => api.setAiChoice("space", c))} />
+            </Row>
+            <Row k="Por defecto en la app">
+              <AiSelect label="IA por defecto en la app" ai={ai} value={ai.appDefault} disabled={busy} onChange={(c) => run(() => api.setAiChoice("app", c))} />
+            </Row>
+            <div className="flex flex-col gap-1 px-3 py-2 text-xs">
+              {ai.ready ? <span className="text-success">Lista ✓</span> : ai.error ? <span className="text-urgent/70">{ai.error}</span> : <span className="text-muted-foreground">Sin IA elegida.</span>}
+              <AiLoginHint ai={ai} />
+            </div>
+          </>
+        )}
       </div>
     </section>
   );
