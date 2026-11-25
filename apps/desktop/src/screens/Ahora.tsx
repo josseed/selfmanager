@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Check, Clock, ExternalLink } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { Check, Clock, ExternalLink, Sparkles, TriangleAlert } from "lucide-react";
 import { api, type AppState, type QueueEntry } from "../api";
 import { ago } from "../util";
 import { tomorrowAt9, type QueueCtl } from "@/lib/queue";
@@ -14,6 +14,8 @@ import { StatusIcon } from "@/components/StatusIcon";
 import { SendToT3 } from "@/components/SendToT3";
 import { Input } from "@/components/ui/field";
 import { openExternal } from "@/lib/open";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl; refresh: () => void }) {
   const { queue } = state;
@@ -126,16 +128,78 @@ function T3Block({ item, run, refresh }: { item: QueueEntry["item"]; run: NonNul
 function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl; state: AppState; refresh: () => void }) {
   const { item, reasons } = entry;
   const run = item.agentRun;
+  const message = item.message ?? null;
   const [sendOpen, setSendOpen] = useState(false);
-  const saveDraft = (value: string) => {
-    if (value !== (item.draft ?? "")) void api.itemAction(item.id, { action: "draft", draft: value });
+  const [t3Open, setT3Open] = useState(false);
+
+  // Editable draft, saved (debounced) with itemAction draft. Nothing here sends anything.
+  const [draft, setDraft] = useState(item.draft ?? "");
+  const saved = useRef(item.draft ?? "");
+  const latest = useRef(draft);
+  latest.current = draft;
+  const persist = (value: string) => {
+    if (value === saved.current) return;
+    saved.current = value;
+    void api.itemAction(item.id, { action: "draft", draft: value });
   };
+  useEffect(() => {
+    const t = setTimeout(() => persist(draft), 800);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft]);
+  useEffect(() => () => persist(latest.current), []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const [drafting, setDrafting] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const account = message ? state.accounts.find((a) => a.id === message.accountId) : undefined;
+  const connector = account ? state.connectors.find((c) => c.kind === account.kind) : undefined;
+  const asBot = connector?.sendsAs === "bot";
+  const destination = `${item.source}${asBot ? " como el bot" : ""}`;
+  const original = message?.url || item.url;
+  const text = draft.trim();
+
+  const generate = async () => {
+    setDrafting(true);
+    setError(null);
+    try {
+      const it = await api.generateDraft(item.id);
+      const next = it.draft ?? "";
+      saved.current = next; // the core already stored it
+      setDraft(next);
+    } catch { setError("No se pudo redactar con Claude."); } finally { setDrafting(false); }
+  };
+
+  const send = async () => {
+    if (sending || !text) return;
+    setSending(true);
+    setError(null);
+    try {
+      await api.reply(item.id, text);
+      setSendOpen(false);
+      refresh(); // the item leaves Ahora once the core marks it done
+    } catch {
+      setError("No se pudo enviar la respuesta. No se envió nada.");
+      setSendOpen(false);
+    } finally { setSending(false); }
+  };
+
+  const draftBtn = (
+    <Button variant="outline" disabled={!state.ai.configured || drafting} onClick={generate}>
+      <Sparkles />{drafting ? "Redactando…" : "Redactar con Claude"}
+    </Button>
+  );
+
   return (
     <article className="overflow-hidden rounded-lg border bg-card">
       <div className="flex flex-col gap-3 p-5">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <span className="font-medium text-foreground">{item.source}</span>
           <span>· {ago(item.waitingSince)}</span>
+          {message && original && (
+            <button type="button" onClick={() => void openExternal(original)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir original<ExternalLink className="size-3" /></button>
+          )}
         </div>
         <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em]">{item.title}</h2>
         <div className="flex flex-wrap gap-1.5">
@@ -144,19 +208,52 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         {item.excerpt && <p className="whitespace-pre-wrap text-foreground/85">{item.excerpt}</p>}
         {run && <T3Block item={item} run={run} refresh={refresh} />}
 
-        {item.draft !== null && (
+        {(message || item.draft !== null) && (
           <div className="flex flex-col gap-1.5">
-            <label htmlFor="reply" className="text-xs font-medium text-muted-foreground">Respuesta sugerida</label>
-            <Textarea id="reply" key={item.id} defaultValue={item.draft} onBlur={(e) => saveDraft(e.target.value)} />
+            <div className="flex items-center gap-2">
+              <label htmlFor="reply" className="text-xs font-medium text-muted-foreground">Respuesta</label>
+              {message && (
+                <span className="ml-auto">
+                  {state.ai.configured ? draftBtn : (
+                    <Tooltip>
+                      <TooltipTrigger asChild><span tabIndex={0}>{draftBtn}</span></TooltipTrigger>
+                      <TooltipContent>Configura tu API key de Claude en Ajustes</TooltipContent>
+                    </Tooltip>
+                  )}
+                </span>
+              )}
+            </div>
+            <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={message ? "Escribe tu respuesta o pídele un borrador a Claude…" : undefined} />
             <span className="text-[11px] text-muted-foreground">Borrador: nunca se envía solo</span>
+            {asBot && (
+              <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>
+            )}
           </div>
         )}
+        {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
       </div>
 
       <div className="flex items-center gap-2 border-t bg-background/40 px-5 py-2.5">
-        <Button disabled title="Llega en la fase 2">Enviar</Button>
-        {!run && <Button variant="outline" onClick={() => setSendOpen(true)}>Enviar a T3</Button>}
-        {sendOpen && <SendToT3 item={item} state={state} open={sendOpen} onOpenChange={setSendOpen} onSent={refresh} />}
+        {message && (
+          <Popover open={sendOpen} onOpenChange={setSendOpen}>
+            <PopoverTrigger asChild>
+              <Button disabled={!text || sending}>Responder en {destination}</Button>
+            </PopoverTrigger>
+            <PopoverContent className="w-96">
+              <div className="flex flex-col gap-2">
+                <p className="text-xs text-muted-foreground">Se enviará a <span className="font-medium text-foreground">{destination}</span></p>
+                {asBot && <p className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Aparecerá como el bot, no como tú.</p>}
+                <div className="max-h-40 overflow-y-auto rounded-md border bg-background/60 p-2 whitespace-pre-wrap">{text}</div>
+                <div className="flex justify-end gap-2">
+                  <Button variant="outline" size="sm" onClick={() => setSendOpen(false)}>Cancelar</Button>
+                  <Button size="sm" disabled={sending} onClick={send}>{sending ? "Enviando…" : "Enviar"}</Button>
+                </div>
+              </div>
+            </PopoverContent>
+          </Popover>
+        )}
+        {!run && <Button variant="outline" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
+        {t3Open && <SendToT3 item={item} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
         <div className="ml-auto flex items-center gap-2">
           <DropdownMenu open={ctl.snoozeOpen} onOpenChange={ctl.setSnoozeOpen}>
             <DropdownMenuTrigger asChild>

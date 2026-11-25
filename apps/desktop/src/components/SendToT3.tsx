@@ -1,8 +1,10 @@
 import { useState } from "react";
+import { Sparkles } from "lucide-react";
 import { api, type AppState, type Item } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/field";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
 
 const LAST_KEY = "sm.lastAgentProject";
@@ -18,8 +20,15 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
   const [projectId, setProjectId] = useState(projects.find((p) => p.id === last)?.id ?? projects[0]?.id ?? "");
   const [title, setTitle] = useState(item.title);
   const [prompt, setPrompt] = useState([item.title, item.excerpt].filter(Boolean).join("\n\n"));
+  const [generating, setGenerating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const generate = async () => {
+    setGenerating(true);
+    setError(null);
+    try { setPrompt((await api.agentPrompt(item.id)).prompt); } catch { setError("No se pudo generar con Claude."); } finally { setGenerating(false); }
+  };
 
   const send = async () => {
     setBusy(true);
@@ -58,7 +67,17 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
               <Input value={title} onChange={(e) => setTitle(e.target.value)} />
             </label>
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
-              Mensaje
+              <span className="flex items-center">
+                Mensaje
+                {state.ai.configured ? (
+                  <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={generating} onClick={generate}><Sparkles />{generating ? "Generando…" : "Generar con Claude"}</Button>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger asChild><span tabIndex={0} className="ml-auto"><Button type="button" variant="ghost" size="xs" disabled><Sparkles />Generar con Claude</Button></span></TooltipTrigger>
+                    <TooltipContent>Configura tu API key de Claude en Ajustes</TooltipContent>
+                  </Tooltip>
+                )}
+              </span>
               <Textarea value={prompt} rows={7} onChange={(e) => setPrompt(e.target.value)} />
             </label>
           </div>

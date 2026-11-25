@@ -2,16 +2,20 @@
 // shell starts the core sidecar and exposes its address through the `core_endpoint` command. In a
 // plain browser (vite dev without Tauri) set VITE_SM_URL and VITE_SM_TOKEN to a core started
 // with `pnpm core`.
+import type { Place } from "@selfmanager/core/src/model";
+import type { ConnectField, ConnectorInfo } from "@selfmanager/core/src/connectors/types";
 import type { Item, Account, AgentProject, AgentSession, AgentRun, AgentStatus } from "@selfmanager/core/src/model";
 import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
+  MonitorReq, AiKeyReq, ConnectAccountReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
   Item, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
+  MonitorReq, AiKeyReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo,
 };
 
 type Endpoint = { url: string; token: string };
@@ -50,4 +54,17 @@ export const api = {
   itemAction: (id: string, body: ItemActionReq) => post<Item>(`/items/${enc(id)}`, body),
   sendToAgent: (id: string, body: SendToAgentReq) => post<Item>(`/items/${enc(id)}/agent`, body),
   agentReply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/agent/reply`, { text } satisfies AgentReplyReq),
+  // Wave 2
+  /** Token kinds return when validated; oauth kinds stay open until the user approves in the browser (minutes). */
+  connectAccount: (body: ConnectAccountReq) => post<AppState>("/accounts", body),
+  removeAccount: (id: string) => post<AppState>(`/accounts/${enc(id)}/remove`, {}),
+  listPlaces: (accountId: string) => call<Place[]>(`/accounts/${enc(accountId)}/places`),
+  createMonitor: (body: MonitorReq) => post<AppState>("/monitors", body),
+  updateMonitor: (id: string, body: MonitorReq) => post<AppState>(`/monitors/${enc(id)}`, body),
+  removeMonitor: (id: string) => post<AppState>(`/monitors/${enc(id)}/remove`, {}),
+  setAiKey: (body: AiKeyReq) => post<AppState>("/ai/key", body),
+  generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
+  /** The only call that sends a message. Only from an explicit "Enviar" click. */
+  reply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/reply`, { text }),
+  agentPrompt: (id: string) => post<{ prompt: string }>(`/items/${enc(id)}/agent/prompt`, {}),
 };

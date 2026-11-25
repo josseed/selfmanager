@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Plus } from "lucide-react";
-import type { AppState, Item } from "../api";
+import { Pencil, Plus, Trash2 } from "lucide-react";
+import { api, type AppState, type Item } from "../api";
+import { MonitorEditor } from "@/components/MonitorEditor";
 import { ago, kindMark } from "../util";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -15,14 +16,17 @@ const VERDICTS: { key: NonNullable<Item["verdict"]>; label: string; dot: string 
   { key: "resolved", label: "Ya lo resolvió otro", dot: "bg-success" },
 ];
 
-export function Monitores({ state }: { state: AppState }) {
+export function Monitores({ state, onState }: { state: AppState; onState: (s: AppState) => void }) {
   const [selId, setSelId] = useState<string | null>(null);
+  const [editing, setEditing] = useState<"new" | "edit" | null>(null);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const sel = state.monitors.find((m) => m.id === selId) ?? state.monitors[0];
 
   return (
     <>
       <PageHeader title="Monitores" meta={state.monitors.length > 0 ? state.monitors.length : undefined}>
-        <Button size="sm" disabled title="Llega en la fase 2"><Plus />Nuevo monitor</Button>
+        <Button size="sm" onClick={() => setEditing("new")}><Plus />Nuevo monitor</Button>
       </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 py-5">
@@ -30,6 +34,7 @@ export function Monitores({ state }: { state: AppState }) {
             Cada monitor vigila un tema en una o varias fuentes. Claude lee cada mensaje nuevo y te dice si genera trabajo para ti. No responde nada.
           </p>
 
+          {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
           {state.monitors.length === 0 && <p className="text-muted-foreground">Todavía no hay monitores en este espacio.</p>}
           <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
             {state.monitors.map((m) => {
@@ -38,7 +43,7 @@ export function Monitores({ state }: { state: AppState }) {
               return (
                 <button
                   key={m.id}
-                  onClick={() => setSelId(m.id)}
+                  onClick={() => { setSelId(m.id); setConfirmDel(false); }}
                   aria-pressed={on}
                   className={cn(
                     "flex flex-col gap-2.5 rounded-lg border bg-card p-3 text-left transition-colors hover:bg-accent",
@@ -65,6 +70,23 @@ export function Monitores({ state }: { state: AppState }) {
                 <div className="mb-2 flex items-baseline gap-2">
                   <h2 className="text-[13px] font-medium">Fuentes de «{sel.name}»</h2>
                   <span className="text-xs text-muted-foreground">Canales, bandejas o etiquetas de cualquier cuenta conectada</span>
+                  <span className="ml-auto flex items-center gap-1">
+                    {confirmDel ? (
+                      <>
+                        <span className="text-xs text-muted-foreground">¿Eliminar este monitor?</span>
+                        <Button variant="outline" size="xs" onClick={async () => {
+                          setConfirmDel(false);
+                          try { onState(await api.removeMonitor(sel.id)); setSelId(null); } catch { setError("No se pudo eliminar el monitor."); }
+                        }}>Sí, eliminar</Button>
+                        <Button variant="ghost" size="xs" onClick={() => setConfirmDel(false)}>No</Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button variant="ghost" size="xs" onClick={() => setEditing("edit")}><Pencil />Editar</Button>
+                        <Button variant="ghost" size="xs" onClick={() => setConfirmDel(true)}><Trash2 />Eliminar</Button>
+                      </>
+                    )}
+                  </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
                   {sel.sources.map((s) => (
@@ -74,7 +96,7 @@ export function Monitores({ state }: { state: AppState }) {
                       <span className="text-xs text-muted-foreground">{s.accountName}</span>
                     </span>
                   ))}
-                  <Button variant="ghost" size="sm" disabled title="Llega en la fase 2" className="border border-dashed text-muted-foreground"><Plus />Agregar fuente</Button>
+                  <Button variant="ghost" size="sm" onClick={() => setEditing("edit")} className="border border-dashed text-muted-foreground"><Plus />Agregar fuente</Button>
                 </div>
               </section>
 
@@ -109,13 +131,22 @@ export function Monitores({ state }: { state: AppState }) {
                 <aside className="flex flex-col gap-2 rounded-lg border bg-card p-3">
                   <label htmlFor="rule" className="text-xs font-medium">Qué es trabajo para ti</label>
                   <Textarea id="rule" readOnly value={sel.rule} rows={12} className="resize-none bg-background/60" />
-                  <span className="text-[11px] text-muted-foreground">Edición de reglas llega en la fase 2.</span>
+                  <Button variant="outline" size="xs" className="self-start" onClick={() => setEditing("edit")}>Editar regla</Button>
                 </aside>
               </div>
             </>
           )}
         </div>
       </div>
+      {editing && (
+        <MonitorEditor
+          key={editing === "edit" && sel ? sel.id : "new"}
+          monitor={editing === "edit" ? (sel ?? null) : null}
+          state={state}
+          onClose={() => setEditing(null)}
+          onState={onState}
+        />
+      )}
     </>
   );
 }
