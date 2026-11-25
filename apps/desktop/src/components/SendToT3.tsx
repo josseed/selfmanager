@@ -6,7 +6,6 @@ import { ConversationAttachment } from "@/components/ConversationAttachment";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/field";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Textarea } from "@/components/ui/textarea";
 
 const LAST_KEY = "sm.lastAgentProject";
@@ -103,10 +102,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
                   {state.ai.ready ? (
                     <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={generating} onClick={generate}><Sparkles />{generating ? "Generando…" : "Generar con IA"}</Button>
                   ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild><span tabIndex={0} className="ml-auto"><Button type="button" variant="ghost" size="xs" disabled><Sparkles />Generar con IA</Button></span></TooltipTrigger>
-                      <TooltipContent>Elige una IA en Ajustes</TooltipContent>
-                    </Tooltip>
+                    <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled title="Elige una IA en Ajustes"><Sparkles />Generar con IA</Button>
                   )}
                 </div>
                 <Textarea id="sm-t3-instruction" value={instruction} onChange={(e) => setInstruction(e.target.value)}

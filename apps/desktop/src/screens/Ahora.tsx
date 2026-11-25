@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/PageHeader";
 import { Tag, type Tone } from "@/components/Tag";
 import { StatusIcon } from "@/components/StatusIcon";
@@ -16,8 +16,6 @@ import { Input } from "@/components/ui/field";
 import { MessageText, toPlainText } from "@/components/MessageText";
 import { Conversation } from "@/components/Conversation";
 import { openExternal } from "@/lib/open";
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 
 export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl; refresh: () => void }) {
   const { queue } = state;
@@ -120,10 +118,7 @@ function T3Block({ item, run, state, refresh }: { item: QueueEntry["item"]; run:
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
         {run.status === "working" ? (
-          <Tooltip>
-            <TooltipTrigger asChild><span tabIndex={0}><Button type="button" variant="ghost" size="xs" disabled>Volver a enviar</Button></span></TooltipTrigger>
-            <TooltipContent>T3 está trabajando</TooltipContent>
-          </Tooltip>
+          <Button type="button" variant="ghost" size="xs" disabled title="T3 está trabajando">Volver a enviar</Button>
         ) : (
           <Button type="button" variant="ghost" size="xs" onClick={() => setResend(true)}>Volver a enviar</Button>
         )}
@@ -247,10 +242,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
               {message && (
                 <span className="ml-auto">
                   {state.ai.ready ? draftBtn : (
-                    <Tooltip>
-                      <TooltipTrigger asChild><span tabIndex={0}>{draftBtn}</span></TooltipTrigger>
-                      <TooltipContent>Elige una IA en Ajustes</TooltipContent>
-                    </Tooltip>
+                    <span title="Elige una IA en Ajustes">{draftBtn}</span>
                   )}
                 </span>
               )}
@@ -267,38 +259,59 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
 
       <div className="flex items-center gap-2 border-t bg-background/40 px-5 py-2.5">
         {message && (
-          <Popover open={sendOpen} onOpenChange={setSendOpen}>
-            <PopoverTrigger asChild>
-              <Button disabled={!text || sending}>Responder en {destination}</Button>
-            </PopoverTrigger>
-            <PopoverContent className="w-96">
-              <div className="flex flex-col gap-2">
-                <p className="text-xs text-muted-foreground">Se enviará a <span className="font-medium text-foreground">{destination}</span></p>
+          <>
+            <Button disabled={!text || sending} onClick={() => setSendOpen(true)}>Responder en {destination}</Button>
+            <Dialog open={sendOpen} onOpenChange={setSendOpen}>
+              <DialogContent className="sm:max-w-[480px]">
+                <DialogHeader>
+                  <DialogTitle>Responder en {destination}</DialogTitle>
+                  <DialogDescription>No se envía nada hasta que pulses Enviar.</DialogDescription>
+                </DialogHeader>
                 {asBot && <p className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Aparecerá como el bot, no como tú.</p>}
-                <div className="max-h-40 overflow-y-auto rounded-md border bg-background/60 p-2 whitespace-pre-wrap">{text}</div>
-                <div className="flex justify-end gap-2">
-                  <Button variant="outline" size="sm" onClick={() => setSendOpen(false)}>Cancelar</Button>
-                  <Button size="sm" disabled={sending} onClick={send}>{sending ? "Enviando…" : "Enviar"}</Button>
-                </div>
-              </div>
-            </PopoverContent>
-          </Popover>
+                <div className="max-h-60 overflow-y-auto rounded-md border bg-background/60 p-2 whitespace-pre-wrap">{text}</div>
+                <DialogFooter>
+                  <Button variant="outline" onClick={() => setSendOpen(false)}>Cancelar</Button>
+                  <Button disabled={sending} onClick={send} autoFocus>{sending ? "Enviando…" : "Enviar"}</Button>
+                </DialogFooter>
+              </DialogContent>
+            </Dialog>
+          </>
         )}
         {!run && <Button variant="outline" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
         {t3Open && <SendToT3 item={item} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
         <div className="ml-auto flex items-center gap-2">
-          <DropdownMenu open={ctl.snoozeOpen} onOpenChange={ctl.setSnoozeOpen}>
-            <DropdownMenuTrigger asChild>
-              <Button variant="outline"><Clock />Posponer <Kbd className="ml-1">P</Kbd></Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onSelect={() => ctl.snooze(new Date(Date.now() + 3600_000).toISOString())}>1 hora</DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => ctl.snooze(tomorrowAt9())}>Mañana 9:00</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+          <Button variant="outline" onClick={() => ctl.setSnoozeOpen(true)}><Clock />Posponer <Kbd className="ml-1">P</Kbd></Button>
+          <SnoozeDialog ctl={ctl} />
           <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho <Kbd className="ml-1">D</Kbd></Button>
         </div>
       </div>
     </article>
+  );
+}
+
+function SnoozeDialog({ ctl }: { ctl: QueueCtl }) {
+  const options: { label: string; until: () => string }[] = [
+    { label: "1 hora", until: () => new Date(Date.now() + 3600_000).toISOString() },
+    { label: "Mañana 9:00", until: tomorrowAt9 },
+  ];
+  return (
+    <Dialog open={ctl.snoozeOpen} onOpenChange={ctl.setSnoozeOpen}>
+      <DialogContent className="sm:max-w-[320px]" onKeyDown={(e) => {
+        const i = Number(e.key);
+        if (i >= 1 && i <= options.length) { e.preventDefault(); ctl.snooze(options[i - 1]!.until()); }
+      }}>
+        <DialogHeader>
+          <DialogTitle>Posponer</DialogTitle>
+          <DialogDescription>Vuelve a aparecer en Ahora a esa hora.</DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-1">
+          {options.map((o, i) => (
+            <Button key={o.label} variant="outline" className="justify-start" autoFocus={i === 0} onClick={() => ctl.snooze(o.until())}>
+              {o.label}<Kbd className="ml-auto">{i + 1}</Kbd>
+            </Button>
+          ))}
+        </div>
+      </DialogContent>
+    </Dialog>
   );
 }

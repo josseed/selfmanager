@@ -1,11 +1,11 @@
+import { useState } from "react";
 import { Check, ChevronsUpDown, Search } from "lucide-react";
 import type { AppState } from "@/api";
 import { VIEWS, type View } from "@/views";
 import { cn } from "@/lib/utils";
 import { Kbd } from "@/components/ui/kbd";
 import { Separator } from "@/components/ui/separator";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 
 interface Props {
   state: AppState;
@@ -16,6 +16,7 @@ interface Props {
 }
 
 export function Sidebar({ state, view, setView, onSwitchSpace, openPalette }: Props) {
+  const [spacesOpen, setSpacesOpen] = useState(false);
   const space = state.spaces.find((s) => s.id === state.activeSpaceId);
   const urgent = state.queue.filter((q) => q.reasons.some((r) => r.tone === "urgent")).length;
   const work = state.monitors.reduce((n, m) => n + m.counts.work, 0);
@@ -34,32 +35,39 @@ export function Sidebar({ state, view, setView, onSwitchSpace, openPalette }: Pr
   return (
     <nav aria-label="Navegación" className="flex w-[216px] shrink-0 flex-col gap-0.5 border-r bg-sidebar px-2 pb-2 pt-2.5">
       <div className="mb-1 flex items-center">
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger
-                aria-label={`Espacio ${space?.name ?? ""}. Cambiar de espacio`}
-                className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60 data-[state=open]:bg-accent"
-              >
-                <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[11px] font-semibold text-white" style={{ background: space?.color }}>
-                  {space?.letter}
-                </span>
-                <span className="truncate text-[13px] font-medium">Self Manager</span>
-                <ChevronsUpDown className="ml-auto size-3 shrink-0 text-muted-foreground" />
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom" align="start">{space?.name}</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="start" className="w-48">
-            {state.spaces.map((s) => (
-              <DropdownMenuItem key={s.id} onSelect={() => onSwitchSpace(s.id)} className="gap-2">
-                <span className="flex size-4 items-center justify-center rounded-[4px] text-[10px] font-semibold text-white" style={{ background: s.color }}>{s.letter}</span>
-                {s.name}
-                {s.id === state.activeSpaceId && <Check className="ml-auto size-3.5 text-muted-foreground" />}
-              </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <button
+          type="button"
+          title={space?.name}
+          aria-label={`Espacio ${space?.name ?? ""}. Cambiar de espacio`}
+          onClick={() => setSpacesOpen(true)}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-1.5 py-1 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring/60"
+        >
+          <span className="flex size-5 shrink-0 items-center justify-center rounded-[5px] text-[11px] font-semibold text-white" style={{ background: space?.color }}>
+            {space?.letter}
+          </span>
+          <span className="truncate text-[13px] font-medium">Self Manager</span>
+          <ChevronsUpDown className="ml-auto size-3 shrink-0 text-muted-foreground" />
+        </button>
+        <Dialog open={spacesOpen} onOpenChange={setSpacesOpen}>
+          <DialogContent className="sm:max-w-[320px]">
+            <DialogHeader><DialogTitle>Cambiar de espacio</DialogTitle></DialogHeader>
+            <div className="flex flex-col gap-1">
+              {state.spaces.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  autoFocus={s.id === state.activeSpaceId}
+                  onClick={() => { setSpacesOpen(false); onSwitchSpace(s.id); }}
+                  className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left outline-none hover:bg-accent focus-visible:bg-accent"
+                >
+                  <span className="flex size-4 items-center justify-center rounded-[4px] text-[10px] font-semibold text-white" style={{ background: s.color }}>{s.letter}</span>
+                  {s.name}
+                  {s.id === state.activeSpaceId && <Check className="ml-auto size-3.5 text-muted-foreground" />}
+                </button>
+              ))}
+            </div>
+          </DialogContent>
+        </Dialog>
       </div>
 
       <button
