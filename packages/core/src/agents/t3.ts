@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AgentProject, AgentSession, AgentStatus } from "../model";
-import type { AgentAdapter, Detection } from "./types";
+import type { AgentAdapter, Detection, AgentModel } from "./types";
 
 // T3 adapter. Phase 0 only detects T3; sessions, sending and replies arrive in phase 1
 // through T3's public CLI (`t3 thread start/send/show/list --json`).
@@ -32,11 +32,20 @@ export function detectT3(): Detection {
 
 export const T3_DB = join(homedir(), ".t3/userdata/statev2.sqlite");
 const TIMEOUT_MS = 15_000;
+const START_TIMEOUT_MS = 60_000;
+const MODEL_CACHE_MS = 10 * 60_000;
+const MODEL_PROBES = 3;
+const OTHER_PROJECTS = 5;
+
+export const NO_MODEL_MESSAGE =
+  "T3 necesita un modelo para este proyecto: abre una sesión en T3 una vez o define un modelo por defecto en el proyecto.";
 
 export interface T3Options {
   cli?: string;
   db?: string;
   timeoutMs?: number;
+  /** Timeout for `thread start`, which can take a while. */
+  startTimeoutMs?: number;
 }
 
 type Json = Record<string, unknown>;
@@ -128,7 +137,7 @@ function readProjects(dbPath: string): Omit<AgentProject, "spaceId">[] {
   }
 }
 
-export function createT3Adapter(opts: T3Options = {}): AgentAdapter {
+export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickModel(projectId: string): Promise<AgentModel | null> } {
   const cli = opts.cli ?? process.env.SM_T3_CLI ?? T3_CLI;
   const dbPath = opts.db ?? process.env.SM_T3_DB ?? T3_DB;
   const ms = opts.timeoutMs ?? TIMEOUT_MS;
@@ -136,7 +145,55 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter {
   const show = async (id: string): Promise<Json> =>
     (await runJson(cli, ["thread", "show", id, "--json", "--messages", "1"], undefined, ms)) as Json;
 
+  const startMs = opts.startTimeoutMs ?? START_TIMEOUT_MS;
+  const modelCache = new Map<string, { model: AgentModel; at: number }>();
+
+  const byRecent = (list: unknown): Json[] =>
+    (Array.isArray(list) ? (list as Json[]) : [])
+      .filter((t) => str(t.threadId))
+      .sort((a, b) => Date.parse(str(b.updatedAt) || str(b.createdAt)) - Date.parse(str(a.updatedAt) || str(a.createdAt)) || 0);
+
+  const modelOf = async (threads: Json[]): Promise<AgentModel | null> => {
+    for (const t of threads.slice(0, MODEL_PROBES)) {
+      try {
+        const thread = (((await runJson(cli, ["thread", "show", str(t.threadId), "--json"], undefined, ms)) as Json).thread ?? {}) as Json;
+        const provider = str(thread.providerInstanceId);
+        const model = str(thread.model);
+        if (provider && model) return { provider, model };
+      } catch {
+        // try the next thread
+      }
+    }
+    return null;
+  };
+
+  /** Provider+model of the project's latest thread; failing that, the latest of the other known projects. */
+  async function pickModel(projectId: string): Promise<AgentModel | null> {
+    const hit = modelCache.get(projectId);
+    if (hit && Date.now() - hit.at < MODEL_CACHE_MS) return hit.model;
+    const listOf = async (id: string) => {
+      try {
+        return byRecent(await runJson(cli, ["thread", "list", "--project", id, "--json"], undefined, ms));
+      } catch {
+        return [];
+      }
+    };
+    let found = await modelOf(await listOf(projectId));
+    if (!found) {
+      let others: string[] = [];
+      try {
+        others = readProjects(dbPath).map((p) => p.id).filter((id) => id !== projectId).slice(0, OTHER_PROJECTS);
+      } catch {
+        others = [];
+      }
+      found = await modelOf(byRecent((await Promise.all(others.map(listOf))).flat()));
+    }
+    if (found) modelCache.set(projectId, { model: found, at: Date.now() });
+    return found;
+  }
+
   return {
+    pickModel,
     kind: "t3",
     displayName: "T3 Code",
     detect: async () => detectT3(),
@@ -146,8 +203,15 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter {
       if (!Array.isArray(data)) throw new Error("Respuesta inesperada de t3 thread list");
       return (data as Json[]).map((t) => toSession(t, projectId));
     },
-    async start(projectId, prompt, title) {
-      const data = (await runJson(cli, ["thread", "start", projectId, "-", "--title", title, "--json"], prompt, ms)) as Json;
+    async start(projectId, prompt, title, model) {
+      const chosen = model ?? (await pickModel(projectId));
+      if (!chosen) throw new Error(NO_MODEL_MESSAGE);
+      const data = (await runJson(
+        cli,
+        ["thread", "start", "--title", title, "--provider", chosen.provider, "--model", chosen.model, "--json", projectId, "-"],
+        prompt,
+        startMs,
+      )) as Json;
       const inner = (data.thread ?? data) as Json;
       const id = str(inner.threadId) || str(inner.id) || str(data.threadId);
       if (!id) throw new Error("t3 thread start no devolvió el id de la sesión");

@@ -38,8 +38,8 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
       remember(projectId);
       onOpenChange(false);
       onSent();
-    } catch {
-      setError("No se pudo enviar a T3.");
+    } catch (e) {
+      setError(`No se pudo enviar a T3: ${e instanceof Error ? e.message : "error desconocido"}`);
     } finally {
       setBusy(false);
     }

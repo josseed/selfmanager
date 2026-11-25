@@ -70,10 +70,48 @@ describe("t3 adapter", () => {
     );
     expect(readFileSync(stdin, "utf8")).toBe("haz esto\ncon 'comillas' $HOME");
     const args = readFileSync(log, "utf8");
-    expect(args).toContain("thread start proj-1 - --title Mi título --json");
+    expect(args).toContain("thread start --title Mi título --provider claudeAgent --model claude-opus-5-5 --json proj-1 -");
     expect(args).not.toContain("--wait");
     expect(s.id).toBe("thread-1");
     expect(s.adapter).toBe("t3");
+  });
+
+  test("start sin modelo usa el de otro proyecto si el suyo no tiene hilos, y cachea por proyecto", async () => {
+    const db2 = join(dir, "multi.sqlite");
+    const d = new Database(db2);
+    d.run("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT)");
+    for (const id of ["proj-A", "proj-B"]) d.run("INSERT INTO projection_projects VALUES (?, ?, '/tmp/x', NULL, NULL)", [id, id]);
+    d.close();
+    const log = join(dir, "args-fallback.log");
+    const a = createT3Adapter({ cli: FAKE, db: db2 });
+    await withEnv({ FAKE_T3_LOG: log }, async () => {
+      await a.start!("proj-A", "x", "T");
+      await a.start!("proj-A", "y", "T");
+    });
+    const lines = readFileSync(log, "utf8").split("\n");
+    expect(lines.filter((l) => l.startsWith("thread start"))).toEqual(
+      Array(2).fill("thread start --title T --provider codex --model gpt-5 --json proj-A -"),
+    );
+    expect(lines.filter((l) => l === "thread list --project proj-A --json").length).toBe(1);
+  });
+
+  test("start con modelo explícito no consulta hilos", async () => {
+    const log = join(dir, "args-explicit.log");
+    await withEnv({ FAKE_T3_LOG: log }, () => adapter().start!("proj-1", "x", "T", { provider: "p", model: "m" }));
+    const args = readFileSync(log, "utf8");
+    expect(args).toContain("--provider p --model m --json proj-1 -");
+    expect(args).not.toContain("thread list");
+  });
+
+  test("start sin ningún modelo conocido falla con un mensaje claro", async () => {
+    const db3 = join(dir, "solo.sqlite");
+    const d = new Database(db3);
+    d.run("CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, title TEXT NOT NULL, workspace_root TEXT NOT NULL, deleted_at TEXT, archived_at TEXT)");
+    d.run("INSERT INTO projection_projects VALUES ('proj-A','A','/tmp/a',NULL,NULL)");
+    d.close();
+    await expect(createT3Adapter({ cli: FAKE, db: db3 }).start!("proj-A", "x", "T")).rejects.toThrow(
+      "T3 necesita un modelo para este proyecto: abre una sesión en T3 una vez o define un modelo por defecto en el proyecto.",
+    );
   });
 
   test("send manda el texto por stdin", async () => {

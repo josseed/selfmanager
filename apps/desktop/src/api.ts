@@ -36,7 +36,11 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
   });
-  if (!res.ok) throw new Error(`${path}: ${res.status}`);
+  if (!res.ok) {
+    let reason = "";
+    try { reason = String(((await res.json()) as { error?: unknown }).error ?? ""); } catch { /* not JSON */ }
+    throw new Error(reason || `${path}: ${res.status}`);
+  }
   return (await res.json()) as T;
 }
 

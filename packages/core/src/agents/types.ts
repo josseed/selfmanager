@@ -11,13 +11,19 @@ export interface Detection {
  * A coding-agent tool (T3 now; Claude Code or Codex later). Implement this to add one.
  * Read-only tools may leave `start` and `send` undefined.
  */
+/** Explicit provider/model for a new session; adapters pick one themselves when omitted. */
+export interface AgentModel {
+  provider: string;
+  model: string;
+}
+
 export interface AgentAdapter {
   kind: string;
   displayName: string;
   detect(): Promise<Detection>;
   listProjects(): Promise<Omit<AgentProject, "spaceId">[]>;
   listSessions(projectId: string): Promise<AgentSession[]>;
-  start?(projectId: string, prompt: string, title: string): Promise<AgentSession>;
+  start?(projectId: string, prompt: string, title: string, model?: AgentModel): Promise<AgentSession>;
   send?(sessionId: string, text: string): Promise<void>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;
 }
