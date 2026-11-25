@@ -42,13 +42,21 @@ export interface AppState {
   tools: { t3: Detection };
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
   connectors: (ConnectorInfo & { appConfigured: boolean })[];
-  /** Wave 2: Claude. Never includes the key itself. */
+  /**
+   * AI through the user's own logged-in CLI (Claude Code or Codex), never an API key.
+   * An "account" is a CLI config folder (~/.claude, ~/.claude-work, ~/.codex-personal…).
+   */
   ai: {
-    configured: boolean;
-    monthCostUsd: number;
-    monthLimitUsd: number | null;
-    /** The monthly limit was reached: the core skips AI calls (fallback titles, verdict "doubt", no drafts). */
-    limitReached: boolean;
+    providers: AiProviderView[];
+    /** App-wide default. */
+    appDefault: AiChoice | null;
+    /** Override for the active space; null = use appDefault. */
+    spaceChoice: AiChoice | null;
+    /** What the active space actually uses (spaceChoice ?? appDefault), if installed and logged in. */
+    effective: AiChoice | null;
+    ready: boolean;
+    /** Last AI error (e.g. "sesión vencida en ~/.claude-work"), null when fine. */
+    error: string | null;
   };
 }
 
@@ -117,8 +125,23 @@ export interface MonitorReq {
   notify: boolean;
 }
 
-/** POST /ai/key — save the Claude API key in the Keychain ({key: ""} removes it). Also the optional monthly limit. */
-export interface AiKeyReq { key?: string; monthLimitUsd?: number | null }
+export interface AiChoice {
+  provider: "claude" | "codex";
+  /** Absolute path of the CLI config folder (CLAUDE_CONFIG_DIR / CODEX_HOME). */
+  account: string;
+}
+
+export interface AiProviderView {
+  provider: "claude" | "codex";
+  displayName: string; // "Claude Code" | "Codex"
+  installed: boolean;
+  version: string | null;
+  /** Config folders found in $HOME, with a short label ("work" for ~/.claude-work, "por defecto" for ~/.claude). */
+  accounts: { account: string; label: string; loggedIn: boolean }[];
+}
+
+/** POST /ai/choice — set the app default (scope "app") or the active space's override (scope "space"; null = use app default). Returns AppState. */
+export interface AiChoiceReq { scope: "app" | "space"; choice: AiChoice | null }
 
 /** POST /items/:id/draft/generate — ask Claude for a draft; returns the Item with `draft` set. */
 export type GenerateDraftReq = Record<string, never>;
