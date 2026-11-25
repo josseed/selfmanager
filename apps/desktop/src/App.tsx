@@ -98,28 +98,13 @@ export function App() {
     try { setState(await api.switchSpace(id)); setSelected(null); setCursorId(null); setError(false); } catch { setError(true); }
   };
 
-  // Global keyboard: ⌘K palette, ⌘1-4 views, and (in Ahora) J/K/Enter/D/P.
+  // Global keyboard: ⌘K palette and ⌘1-4 views. In Ahora, ⌘↵ in the reply opens the send dialog.
   const latest = useRef({ ctl, view });
   latest.current = { ctl, view };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((o) => !o); return; }
       if (e.metaKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(VIEWS[Number(e.key) - 1]!.id); return; }
-      const { ctl: c, view: v } = latest.current;
-      if (v !== "ahora" || c.tab !== "pendientes" || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (document.querySelector('[role="dialog"],[role="menu"]')) return;
-      const k = e.key.toLowerCase();
-      const ids = c.rest.map(({ q }) => q.item.id);
-      const idx = c.cursorId ? ids.indexOf(c.cursorId) : -1;
-      if (k === "j" || k === "arrowdown") {
-        if (ids.length) { e.preventDefault(); setCursorId(ids[Math.min(ids.length - 1, idx + 1)]!); }
-      } else if (k === "k" || k === "arrowup") {
-        if (ids.length) { e.preventDefault(); setCursorId(ids[Math.max(0, idx - 1)]!); }
-      } else if (k === "enter") {
-        const t = e.target as HTMLElement;
-        if (c.cursorId && t.tagName !== "BUTTON" && t.tagName !== "A") { e.preventDefault(); c.select(c.cursorId); }
-      } else if (k === "d") c.done();
-      else if (k === "p" && c.hero) { e.preventDefault(); c.setSnoozeOpen(true); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

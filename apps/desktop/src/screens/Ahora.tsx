@@ -22,87 +22,63 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
   const { hero, rest } = ctl;
   const tabs = <Tabs tab={ctl.tab} setTab={ctl.setTab} counts={{ pendientes: queue.length, pospuestas: state.snoozed.length, resueltas: state.resolved.length }} />;
 
-  if (ctl.tab === "pospuestas") {
-    return (
-      <>
-        <PageHeader title="Ahora">{tabs}</PageHeader>
-        <ClosedList items={state.snoozed} kind="snoozed" empty="Nada pospuesto" refresh={refresh} />
-      </>
-    );
-  }
-  if (ctl.tab === "resueltas") {
-    return (
-      <>
-        <PageHeader title="Ahora">{tabs}</PageHeader>
-        <ClosedList items={state.resolved} kind="resolved" empty="Nada resuelto todavía" refresh={refresh} />
-      </>
-    );
-  }
-
-  if (!hero) {
-    return (
-      <>
-        <PageHeader title="Ahora">{tabs}</PageHeader>
-        <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
-          <div className="mb-2 flex size-9 items-center justify-center rounded-full bg-success/12 text-success"><Check className="size-4" /></div>
-          <h2 className="text-[15px] font-medium">Estás al día</h2>
-          <p className="text-muted-foreground">No hay nada esperándote en este espacio.</p>
-        </div>
-      </>
-    );
-  }
-
-  const urgent = queue.filter((q) => q.reasons.some((r) => r.tone === "urgent")).length;
-  const pos = queue.indexOf(hero);
-
+  // Same header and same content frame on every tab: switching tabs only swaps the list.
   return (
     <>
-      <PageHeader title="Ahora" meta={<>{pos + 1} de {queue.length} · {urgent} {urgent === 1 ? "urgente" : "urgentes"}</>}>
-        {tabs}
-        <span className="hidden items-center gap-3 text-[11px] text-muted-foreground lg:flex">
-          <span className="flex items-center gap-1"><Kbd>J</Kbd><Kbd>K</Kbd> mover</span>
-          <span className="flex items-center gap-1"><Kbd>↵</Kbd> abrir</span>
-        </span>
-      </PageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <PageHeader title="Ahora" lead={tabs} />
+      <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div className="mx-auto flex max-w-[860px] flex-col gap-6 px-6 py-5">
-          <Hero key={hero.item.id} entry={hero} ctl={ctl} state={state} refresh={refresh} />
-          {rest.length > 0 && (
-            <section>
-              <h3 className="mb-1.5 px-1 text-xs font-medium text-muted-foreground">Después <span className="ml-1 tabular-nums">{rest.length}</span></h3>
-              <div role="listbox" aria-label="Después" className="overflow-hidden rounded-lg border bg-card">
-                {rest.map(({ q, n }) => {
-                  const r = q.reasons[0];
-                  const cur = ctl.cursorId === q.item.id;
-                  return (
-                    <button
-                      key={q.item.id}
-                      role="option"
-                      aria-selected={cur}
-                      onClick={() => ctl.select(q.item.id)}
-                      ref={(el) => { if (cur) el?.scrollIntoView({ block: "nearest" }); }}
-                      className={cn(
-                        "flex h-9 w-full items-center gap-3 border-b px-3 text-left transition-colors last:border-b-0 hover:bg-accent",
-                        cur && "bg-accent shadow-[inset_2px_0_0_var(--primary)]",
-                      )}
-                    >
-                      <span className="w-3 text-[11px] text-muted-foreground tabular-nums">{n}</span>
-                      <span className="w-[132px] shrink-0 truncate text-xs text-muted-foreground">{q.item.source}</span>
-                      <span className="min-w-0 flex-1 truncate">
-                        {q.item.message?.author && <span className="mr-1 text-muted-foreground">{q.item.message.author} ·</span>}
-                        <span className="font-medium">{q.item.title}</span>
-                        {q.item.excerpt && <span className="ml-2 text-muted-foreground">{toPlainText(q.item.excerpt)}</span>}
-                      </span>
-                      {r && <Tag tone={r.tone === "ok" ? "ok" : r.tone === "urgent" ? "urgent" : "muted"}>{r.label}</Tag>}
-                    </button>
-                  );
-                })}
-              </div>
-            </section>
+          {ctl.tab === "pospuestas" ? (
+            <ClosedList items={state.snoozed} kind="snoozed" empty="Nada pospuesto" refresh={refresh} />
+          ) : ctl.tab === "resueltas" ? (
+            <ClosedList items={state.resolved} kind="resolved" empty="Nada resuelto todavía" refresh={refresh} />
+          ) : !hero ? (
+            <Empty icon={<Check className="size-4" />} title="Estás al día" text="No hay nada esperándote en este espacio." />
+          ) : (
+            <>
+              <Hero key={hero.item.id} entry={hero} ctl={ctl} state={state} refresh={refresh} />
+              {rest.length > 0 && (
+                <section>
+                  <h3 className="mb-1.5 px-1 text-xs font-medium text-muted-foreground">Después <span className="ml-1 tabular-nums">{rest.length}</span></h3>
+                  <div role="listbox" aria-label="Después" className="overflow-hidden rounded-lg border bg-card">
+                    {rest.map(({ q }) => {
+                      const r = q.reasons[0];
+                      return (
+                        <button
+                          key={q.item.id}
+                          role="option"
+                          aria-selected={false}
+                          onClick={() => ctl.select(q.item.id)}
+                          className="flex h-9 w-full items-center gap-3 border-b px-3 text-left transition-colors last:border-b-0 hover:bg-accent"
+                        >
+                          <span className="w-[132px] shrink-0 truncate text-xs text-muted-foreground">{q.item.source}</span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {q.item.message?.author && <span className="mr-1 text-muted-foreground">{q.item.message.author} ·</span>}
+                            <span className="font-medium">{q.item.title}</span>
+                            {q.item.excerpt && <span className="ml-2 text-muted-foreground">{toPlainText(q.item.excerpt)}</span>}
+                          </span>
+                          {r && <Tag tone={r.tone === "ok" ? "ok" : r.tone === "urgent" ? "urgent" : "muted"}>{r.label}</Tag>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+            </>
           )}
         </div>
       </div>
     </>
+  );
+}
+
+function Empty({ icon, title, text }: { icon?: React.ReactNode; title: string; text?: string }) {
+  return (
+    <div className="flex flex-col items-center gap-1 rounded-lg border border-dashed px-6 py-16 text-center">
+      {icon && <div className="mb-2 flex size-9 items-center justify-center rounded-full bg-success/12 text-success">{icon}</div>}
+      <h2 className="text-[15px] font-medium">{title}</h2>
+      {text && <p className="text-muted-foreground">{text}</p>}
+    </div>
   );
 }
 
@@ -147,12 +123,10 @@ function ClosedList({ items, kind, empty, refresh }: { items: Item[]; kind: "sno
     setError(null);
     try { await api.itemAction(id, { action: "reopen" }); refresh(); } catch { setError("No se pudo completar la acción."); } finally { setBusy(null); }
   };
-  if (items.length === 0) {
-    return <div className="flex flex-1 items-center justify-center text-muted-foreground">{empty}</div>;
-  }
+  if (items.length === 0) return <Empty title={empty} />;
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex max-w-[860px] flex-col gap-2 px-6 py-5">
+    <div className="flex flex-col gap-2">
+      <div className="contents">
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <div className="overflow-hidden rounded-lg border bg-card">
           {items.map((item) => {
@@ -349,7 +323,9 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
                 </span>
               )}
             </div>
-            <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={message ? "Escribe tu respuesta o pídele un borrador a la IA…" : undefined} />
+            <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && message && text && !sending) { e.preventDefault(); setSendOpen(true); }
+            }} placeholder={message ? "Escribe tu respuesta o pídele un borrador a la IA…" : undefined} />
             <span className="text-[11px] text-muted-foreground">Borrador: nunca se envía solo</span>
             {asBot && (
               <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>
@@ -362,9 +338,11 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
       <div className="flex items-center gap-2 border-t bg-background/40 px-5 py-2.5">
         {message && (
           <>
-            <Button disabled={!text || sending} onClick={() => setSendOpen(true)}>Responder en {destination}</Button>
+            <Button disabled={!text || sending} onClick={() => setSendOpen(true)}>Responder en {destination}<Kbd className="ml-1">⌘↵</Kbd></Button>
             <Dialog open={sendOpen} onOpenChange={setSendOpen}>
-              <DialogContent className="sm:max-w-[480px]">
+              <DialogContent className="sm:max-w-[480px]" onKeyDown={(e) => {
+                if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void send(); }
+              }}>
                 <DialogHeader>
                   <DialogTitle>Responder en {destination}</DialogTitle>
                   <DialogDescription>No se envía nada hasta que pulses Enviar.</DialogDescription>
@@ -382,9 +360,9 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         {!run && <Button variant="outline" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
         {t3Open && <SendToT3 item={item} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
         <div className="ml-auto flex items-center gap-2">
-          <Button variant="outline" onClick={() => ctl.setSnoozeOpen(true)}><Clock />Posponer <Kbd className="ml-1">P</Kbd></Button>
+          <Button variant="outline" onClick={() => ctl.setSnoozeOpen(true)}><Clock />Posponer</Button>
           <SnoozeDialog ctl={ctl} />
-          <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho <Kbd className="ml-1">D</Kbd></Button>
+          <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho</Button>
         </div>
       </div>
     </article>
