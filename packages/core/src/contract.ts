@@ -2,7 +2,7 @@
 // main.ts; the UI calls them through apps/desktop/src/api.ts. Every route except /health
 // needs `Authorization: Bearer <token>`. Everything is scoped to the active space: the core
 // never returns items, sessions or projects that belong to another space.
-import type { Account, AgentProject, AgentSession, Item, Monitor } from "./model";
+import type { Account, AgentProject, AgentSession, Item, Message, Monitor } from "./model";
 import type { Detection } from "./agents/types";
 import type { ConnectorInfo } from "./connectors/types";
 import type { QueueEntry } from "./queue";
@@ -167,3 +167,16 @@ export interface AckNoticesReq { ids: string[] }
 
 /** POST /settings — change app settings (currently only "Avisos"). Returns AppState. */
 export interface SettingsReq { notifications?: boolean }
+
+// ---- Context: conversation of an item ------------------------------------------------------
+
+/**
+ * GET /items/:id/thread — the conversation around the item's message (connector.thread),
+ * oldest first, max ~20, with mentions already resolved to readable names. 404 outside the
+ * active space or when the item has no `message`. 502 with the connector's message on failure.
+ */
+export interface ThreadRes {
+  messages: Message[];
+  /** id of the item's own message inside `messages` (to highlight it). */
+  focusId: string;
+}
