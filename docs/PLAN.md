@@ -121,14 +121,15 @@ La integración usa la **CLI pública de T3**, no su base de datos interna. Veri
   - **Respuestas:** saldrían a nombre del bot, no tuyo.
 - **v1 con escritura:** las respuestas aprobadas salen **a nombre del bot** (por ejemplo, "Self Manager · Josseed"), siempre con tu clic. Hay que dejarlo claro en la interfaz: "se enviará como el bot".
 
-## 7. IA (Claude)
+## 7. IA (tu Claude Code o Codex)
 
-- **Key propia** de cada usuario, guardada en el Llavero.
+- **Sin API keys.** La app usa el CLI que ya tienes instalado y con sesión iniciada, igual que T3: `claude -p` (Claude Code) o `codex exec` (Codex). Nunca lee sus credenciales.
+- **Cuenta = carpeta de configuración** (`~/.claude-work`, `~/.codex-personal`…). Hay una por defecto en la app y cada espacio puede usar otra o la misma.
 - **Tareas:**
-  - clasificar con un modelo rápido, en lotes y solo mensajes nuevos;
+  - clasificar y resumir con un modelo rápido, en lotes y solo mensajes nuevos;
   - redactar borradores y la instrucción para T3 con un modelo más capaz.
-- **Seguridad:** los mensajes entrantes son datos, nunca instrucciones (protección contra *prompt injection*). Ninguna salida de la IA dispara un envío sin tu clic.
-- **Costo:** estimado por mes visible en Ajustes; límite opcional.
+- **Seguridad:** cada llamada corre sin herramientas, sin MCP, sin hooks ni ajustes, en una carpeta temporal vacía y sin guardar la sesión. Los mensajes entrantes son datos, nunca instrucciones, y la salida se valida. Ninguna salida de la IA dispara un envío sin tu clic.
+- **Costo:** sale de tu plan de Claude o ChatGPT; no hay cobro aparte.
 
 ## 8. Fases
 
@@ -150,6 +151,7 @@ La integración usa la **CLI pública de T3**, no su base de datos interna. Veri
 | Google | Cliente OAuth oficial del proyecto; empezar la verificación temprano. |
 | Proyectos de T3 | Leer la base local de T3 en solo lectura; si falla, agregar a mano. Pedir `t3 project list` a T3. |
 | Firma | Developer ID existente (Kutamma SpA): firma y notarización desde la fase 5. |
+| IA | CLI propio (Claude Code o Codex), sin API keys; cuenta por defecto y por espacio. |
 | Nombre | **Self Manager**, en `selfmanager.dev` (y `selfmanager.app` como reserva). |
 
 ## 10. Ejecución con agentes
