@@ -3,7 +3,7 @@ import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AiChoice, AppState, MonitorView, SpaceView } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes } from "./contract";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
@@ -312,6 +312,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (req.method === "GET" && seg[0] === "accounts" && seg[2] === "places" && seg.length === 3) {
       const { account, connector } = activeAccount(seg[1]);
       return json(await connectorCall(() => connector.listPlaces(account)));
+    }
+    if (req.method === "GET" && seg[0] === "items" && seg.length === 3 && seg[2] === "thread") {
+      const item = activeItem(seg[1]);
+      const { message, account, connector } = itemMessage(item);
+      const got = await connectorCall(() => connector.thread(account, message));
+      const messages = got.some((m) => m.id === message.id) ? got : [...got, message];
+      return json({ messages, focusId: message.id } satisfies ThreadRes);
     }
     if (!post) throw notFound();
 

@@ -3,6 +3,7 @@
 // core calls after an explicit click. Incoming text is data. Tokens and bodies are never logged
 // nor included in thrown errors.
 import type { Account, Message, Place } from "../model";
+import { BoundedMap, resolveSlackText } from "./slack-text";
 import type { ConnectorContext, Cursor, MessageConnector } from "./types";
 
 const API = "https://slack.com/api/";
@@ -73,7 +74,9 @@ function parseCursor(c: Cursor): Record<string, string> {
 export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const secretKey = (a: { id: string }) => `account:${a.id}`;
   const auths = new Map<string, AuthInfo>();
-  const names = new Map<string, string>();
+  const names = new BoundedMap<string>();
+  const wheres = new BoundedMap<string>(); // `${account}:${channel}` → "#canal" | "DM" | "grupo"
+  const chanNames = new BoundedMap<string>();
 
   async function call(token: string, method: string, params: Params = {}, maxWaitSecs = 60): Promise<Json> {
     const body = new URLSearchParams();
@@ -156,6 +159,34 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     return name;
   }
 
+  /** Label of a conversation: "#name", "DM" or "grupo". Undefined when Slack will not say. */
+  async function whereOf(account: Account, token: string, channel: string): Promise<string | undefined> {
+    const k = `${account.id}:${channel}`;
+    const hit = wheres.get(k);
+    if (hit) return hit;
+    try {
+      const c = (await call(token, "conversations.info", { channel })).channel ?? {};
+      const w = c.is_im ? "DM" : c.is_mpim ? "grupo" : c.name ? `#${c.name}` : undefined;
+      if (c.name && !c.is_im && !c.is_mpim) chanNames.set(k, String(c.name));
+      if (w) wheres.set(k, w);
+      return w;
+    } catch {
+      return undefined;
+    }
+  }
+
+  async function channelName(account: Account, token: string, channel: string): Promise<string> {
+    const k = `${account.id}:${channel}`;
+    if (!chanNames.get(k)) await whereOf(account, token, channel);
+    return chanNames.get(k) ?? channel;
+  }
+
+  const resolveText = (account: Account, token: string, text: string) =>
+    resolveSlackText(text, {
+      user: (id) => authorName(account, token, id),
+      channel: (id) => channelName(account, token, id),
+    });
+
   const permalink = (info: AuthInfo, channel: string, ts: string, threadTs?: string) =>
     `${info.url}archives/${channel}/p${ts.replace(".", "")}` + (threadTs && threadTs !== ts ? `?thread_ts=${threadTs}&cid=${channel}` : "");
 
@@ -169,7 +200,8 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       accountId: account.id,
       placeId: `${account.id}:${channel}`,
       author: await authorName(account, token, m.user),
-      text: String(m.text ?? ""),
+      text: await resolveText(account, token, String(m.text ?? "")),
+      where: await whereOf(account, token, channel),
       at: tsToIso(m.ts),
       url: url ?? permalink(info, channel, m.ts, m.thread_ts),
       threadKey: `${channel}:${threadTs}`,
@@ -251,6 +283,10 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const messages: Message[] = [];
       for (const place of places) {
         const channel = placeChannel(account, place);
+        if (place.kind === "channel" && place.name) {
+          wheres.set(`${account.id}:${channel}`, `#${place.name}`);
+          chanNames.set(`${account.id}:${channel}`, place.name);
+        }
         const r = await historySince(account, token, info, channel, cur[channel]);
         messages.push(...r.messages);
         if (r.latest) next[channel] = r.latest;
@@ -334,12 +370,16 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const i = message.threadKey.indexOf(":");
       const channel = message.threadKey.slice(0, i);
       const threadTs = message.threadKey.slice(i + 1);
+      const ts = message.id.slice(message.id.lastIndexOf(":") + 1);
       const j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200 });
       let raw: Json[] = (j.messages ?? []) as Json[];
       if (raw.length <= 1) {
-        const ts = message.id.slice(message.id.lastIndexOf(":") + 1);
-        const h = await call(token, "conversations.history", { channel, latest: ts, inclusive: true, limit: THREAD_MAX });
-        raw = (h.messages ?? []) as Json[];
+        // Not a thread: ~10 messages around it (7 up to and including it, 3 after).
+        const before = await call(token, "conversations.history", { channel, latest: ts, inclusive: true, limit: 7 });
+        const after = await call(token, "conversations.history", { channel, oldest: ts, inclusive: false, limit: 10 });
+        const next = ((after.messages ?? []) as Json[]).sort((x, y) => Number(x.ts) - Number(y.ts)).slice(0, 3);
+        const all = [...((before.messages ?? []) as Json[]), ...next];
+        raw = all.filter((m, i) => all.findIndex((n) => n.ts === m.ts) === i);
       }
       raw = raw.filter((m) => !m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share");
       raw.sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -347,6 +387,10 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const out: Message[] = [];
       for (const m of raw) out.push(await toMessage(account, token, info, channel, m));
       return out;
+    },
+
+    async resolveText(account, text) {
+      return resolveText(account, await tokenFor(account), text);
     },
 
     async sendReply(account, inReplyTo, text) {

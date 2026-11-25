@@ -206,7 +206,7 @@ describe("slack connector", () => {
     });
     withToken(s);
     const r = await s.slack.directToMe(account, { value: null });
-    expect(r.messages.map((m) => m.text)).toEqual(["dm", "hey <@UME>", "dm que también menciona <@UME>"]);
+    expect(r.messages.map((m) => m.text)).toEqual(["dm", "hey @UME", "dm que también menciona @UME"]);
     expect(new Set(r.messages.map((m) => m.id)).size).toBe(3);
     expect(s.reqs.find((x) => x.method === "search.messages")!.params.query).toBe("<@UME>");
     const cur = JSON.parse(r.cursor.value!);

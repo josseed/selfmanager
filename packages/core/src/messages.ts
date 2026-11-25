@@ -79,6 +79,7 @@ export class MessageEngine {
     const { store, registry } = this.o;
     if (store.getSetting("demo") === "1") return; // demo data never touches connectors or AI
     for (const account of store.list("account")) {
+      await this.migrateText(registry.get(account.kind), account);
       let error: string | null = null;
       const connector = registry.get(account.kind);
       if (!connector) {
@@ -103,6 +104,26 @@ export class MessageEngine {
       }
       const cur = store.get("account", account.id);
       if (cur && (cur.error ?? null) !== error) store.update("account", account.id, { error });
+    }
+  }
+
+  /** Items stored before text resolution still carry raw Slack markup (<@U…>): fix them once. */
+  private async migrateText(connector: MessageConnector | undefined, account: Account) {
+    const { store } = this.o;
+    if (!connector?.resolveText) return;
+    const raw = /<[@#!]/;
+    for (const it of store.list("item", account.spaceId)) {
+      const m = it.message;
+      if (it.state !== "open" || !m || m.accountId !== account.id || !raw.test(m.text)) continue;
+      try {
+        const text = await connector.resolveText(account, m.text);
+        const title = raw.test(it.title) ? await connector.resolveText(account, it.title) : it.title;
+        store.update("item", it.id, {
+          title, excerpt: text.length > 400 ? `${text.slice(0, 397)}...` : text, message: { ...m, text },
+        });
+      } catch {
+        /* best effort */
+      }
     }
   }
 
@@ -179,7 +200,7 @@ export class MessageEngine {
     const place = m.placeId ? this.o.store.get("place", m.placeId) : null;
     return {
       id: messageItemId(account.id, m.id), spaceId: account.spaceId,
-      source: `${connector.info.displayName} · ${place?.name ?? account.name}`,
+      source: `${connector.info.displayName} · ${m.where ?? place?.name ?? account.name}`,
       excerpt: m.text.length > 400 ? `${m.text.slice(0, 397)}...` : m.text, url: m.url || null,
       waitingSince: Number.isNaN(Date.parse(m.at)) ? new Date().toISOString() : m.at,
       snoozedUntil: null, draft: null, agentRun: null, message: m, repliedAt: null, ...f,

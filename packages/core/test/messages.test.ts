@@ -68,7 +68,13 @@ class FakeConnector implements MessageConnector {
     const messages = this.directQueue[account.id] ?? [];
     return { messages, cursor: { value: `d${messages.length}` } };
   }
-  async thread(_a: Account, m: Message) { return [m]; }
+  threadFail = false;
+  threadOut: Message[] | null = null;
+  resolveText?: (a: Account, t: string) => Promise<string>;
+  async thread(_a: Account, m: Message) {
+    if (this.threadFail) throw new Error("hilo roto");
+    return this.threadOut ?? [m];
+  }
   async sendReply(_a: Account, _m: Message, text: string) {
     this.calls.send++;
     if (this.failSend) throw new Error("fallo al enviar");
@@ -590,5 +596,61 @@ describe("replies", () => {
     const { id } = await withItem();
     (conn as { sendReply?: unknown }).sendReply = undefined;
     expect((await call("POST", `/items/${id}/reply`, { text: "x" })).status).toBe(400);
+  });
+});
+
+describe("thread route and Slack-like text", () => {
+  async function withItem() {
+    await mkSpace("A");
+    const { acc } = await setupMonitor();
+    conn.directQueue[acc.id] = [{ ...msg(acc.id, "m1", "hola"), where: "DM" }];
+    await app.sync.tick();
+    return { acc, id: `msg-${acc.id}-m1` };
+  }
+
+  test("returns the connector thread with focusId; appends the item's message if missing", async () => {
+    const { acc, id } = await withItem();
+    conn.threadOut = [msg(acc.id, "m0", "antes")];
+    const r = await call("GET", `/items/${id}/thread`);
+    expect(r.status).toBe(200);
+    expect(r.body.focusId).toBe("m1");
+    expect(r.body.messages.map((m: Message) => m.id)).toEqual(["m0", "m1"]);
+    conn.threadOut = [msg(acc.id, "m1", "hola"), msg(acc.id, "m2", "después")];
+    const r2 = await call("GET", `/items/${id}/thread`);
+    expect(r2.body.messages.map((m: Message) => m.id)).toEqual(["m1", "m2"]);
+  });
+
+  test("404 unknown or in another space, 502 on connector error", async () => {
+    const { id } = await withItem();
+    conn.threadFail = true;
+    const bad = await call("GET", `/items/${id}/thread`);
+    expect(bad.status).toBe(502);
+    expect(bad.body.error).toBe("hilo roto");
+    expect((await call("GET", "/items/nope/thread")).status).toBe(404);
+    await mkSpace("B");
+    expect((await call("GET", `/items/${id}/thread`)).status).toBe(404);
+  });
+
+  test("item.source uses message.where", async () => {
+    const { id } = await withItem();
+    expect(store.get("item", id)!.source).toBe("Fake · DM");
+  });
+
+  test("migration resolves raw markup in open items once", async () => {
+    await mkSpace("A");
+    const { acc } = await setupMonitor();
+    conn.directQueue[acc.id] = [msg(acc.id, "m1", "hey <@U9> mira")];
+    await app.sync.tick();
+    const id = `msg-${acc.id}-m1`;
+    expect(store.get("item", id)!.message!.text).toContain("<@U9>");
+    let n = 0;
+    conn.resolveText = async (_a, t) => (n++, t.replace("<@U9>", "@Ana"));
+    await app.sync.tick();
+    await app.sync.tick();
+    const it = store.get("item", id)!;
+    expect(it.message!.text).toBe("hey @Ana mira");
+    expect(it.excerpt).toBe("hey @Ana mira");
+    expect(it.title).not.toContain("<@");
+    expect(n).toBeLessThanOrEqual(2); // text + title, only on the first pass
   });
 });

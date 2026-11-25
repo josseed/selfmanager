@@ -61,6 +61,8 @@ export interface MessageConnector {
   directToMe(account: Account, since: Cursor): Promise<{ messages: Message[]; cursor: Cursor }>;
   /** Recent messages of one conversation, oldest first (context for drafts). */
   thread(account: Account, message: Message): Promise<Message[]>;
+  /** Turns the connector's raw markup (mentions, links) into readable text. Never throws. Optional. */
+  resolveText?(account: Account, text: string): Promise<string>;
   /** Send a reply you approved, in the same thread. Never called without an explicit user action. */
   sendReply?(account: Account, inReplyTo: Message, text: string): Promise<void>;
 }
