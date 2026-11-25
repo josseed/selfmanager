@@ -52,6 +52,8 @@ export interface Message {
   at: string; // ISO
   url: string;
   threadKey: string; // groups messages of one conversation/thread
+  /** Where it was written, for the item source: "#canal", "DM", "grupo". Optional. */
+  where?: string;
 }
 
 export type ItemOrigin = "direct" | "monitor" | "agent";
