@@ -9,13 +9,13 @@ import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq,
+  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
 } from "@selfmanager/core/src/contract";
 
 export type {
   Item, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo,
+  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
 };
 
 type Endpoint = { url: string; token: string };
@@ -68,5 +68,6 @@ export const api = {
   generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
   /** The only call that sends a message. Only from an explicit "Enviar" click. */
   reply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/reply`, { text }),
+  thread: (id: string) => call<ThreadRes>(`/items/${enc(id)}/thread`),
   agentPrompt: (id: string) => post<{ prompt: string }>(`/items/${enc(id)}/agent/prompt`, {}),
 };
