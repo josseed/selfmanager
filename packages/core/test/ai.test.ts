@@ -192,6 +192,19 @@ describe("validation of model output (provider independent)", () => {
     ]);
   });
 
+  test("message text reaches the AI as plain text (still escaped)", async () => {
+    const seen: BackendRequest[] = [];
+    const ai = withText(res(), seen);
+    const m = msg("m1", "<@U1|Ana> mira <https://a.com|docs> &lt;b&gt; <#C1|infra>");
+    await ai.classify({ name: "M", rule: "r" }, [m], "yo");
+    await ai.draft({ ...item, excerpt: "<@U1|Ana> hola" } as Item, [m], "yo");
+    for (const r of seen) {
+      expect(r.user).not.toContain("<@U1");
+      expect(r.user).toContain("@Ana mira docs (https://a.com) &lt;b&gt; #infra");
+    }
+    expect(seen[1].user).toContain("<extracto>@Ana hola</extracto>");
+  });
+
   test("titles are cleaned of control chars and capped", async () => {
     const long = "x".repeat(300);
     const ai = withText(res({ messageId: "m1", title: `\u0000\u001b[31m${long}`, asksSomething: false }));

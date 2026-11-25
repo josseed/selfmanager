@@ -1,5 +1,6 @@
 // Static prompts (kept byte-identical between calls so prompt caching can hit) and the
 // helpers that wrap untrusted messages as escaped, delimited DATA.
+import { plainText } from "../connectors/slack-text";
 import type { Message } from "../model";
 
 /** Escape so no tag, closing or otherwise, can be forged from inside message text. */
@@ -10,7 +11,8 @@ export function esc(s: string): string {
 const MAX_TEXT = 2000;
 
 export function messageBlock(m: Message): string {
-  const text = m.text.length > MAX_TEXT ? `${m.text.slice(0, MAX_TEXT)}…` : m.text;
+  const flat = plainText(m.text);
+  const text = flat.length > MAX_TEXT ? `${flat.slice(0, MAX_TEXT)}…` : flat;
   return `<message id="${esc(m.id)}" author="${esc(m.author)}" at="${esc(m.at)}">\n${esc(text)}\n</message>`;
 }
 
