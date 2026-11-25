@@ -25,7 +25,7 @@ const ctx: ConnectorContext = {
   fetch,
   async openUrl(url) {
     if (!/^https?:\/\//i.test(url)) throw new Error("only http(s) URLs can be opened");
-    Bun.spawn(["open", url], { stdout: "ignore", stderr: "ignore" });
+    Bun.spawn(["/usr/bin/open", url], { stdout: "ignore", stderr: "ignore" });
   },
 };
 

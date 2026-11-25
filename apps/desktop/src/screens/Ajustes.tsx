@@ -4,7 +4,6 @@ import { api, type AppState } from "../api";
 import { ConnectDialog, type ConnectorEntry } from "@/components/ConnectDialog";
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { openExternal } from "@/lib/open";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { kindLabel, kindMark } from "../util";
 import { PageHeader } from "@/components/PageHeader";
 import { Mark } from "@/components/Tag";
@@ -137,16 +136,11 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
       <div className="mb-1.5 flex items-center gap-2 px-1">
         <h2 className="text-[13px] font-medium">Cuentas</h2>
         <span className="text-xs text-muted-foreground">Las usas en Ahora y en tus monitores.</span>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="xs" className="ml-auto" disabled={state.connectors.length === 0}><Plus />Conectar…</Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-44">
-            {state.connectors.map((c) => (
-              <DropdownMenuItem key={c.kind} onSelect={() => setConnecting(c)}>{c.displayName}</DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <span className="ml-auto flex items-center gap-1">
+          {state.connectors.map((c) => (
+            <Button key={c.kind} variant="ghost" size="xs" onClick={() => setConnecting(c)}><Plus />{c.displayName}</Button>
+          ))}
+        </span>
       </div>
       <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
         {state.accounts.length === 0 && <p className="px-3 py-2.5 text-muted-foreground">No hay cuentas conectadas en este espacio.</p>}
