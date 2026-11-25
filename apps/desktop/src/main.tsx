@@ -1,7 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
-import { TooltipProvider } from "@/components/ui/tooltip";
 import "./index.css";
 
 // Follow the system theme; ?theme=light|dark forces one (handy for screenshots).
@@ -16,8 +15,6 @@ mq.addEventListener("change", applyTheme);
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <TooltipProvider delayDuration={300}>
-      <App />
-    </TooltipProvider>
+    <App />
   </StrictMode>,
 );
