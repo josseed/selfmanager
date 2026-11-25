@@ -1,0 +1,24 @@
+{
+  "id": "t1",
+  "messages": [
+    {
+      "id": "m2", "threadId": "t1", "internalDate": "1700000200000", "labelIds": ["INBOX"], "snippet": "Segundo",
+      "payload": {
+        "mimeType": "multipart/alternative",
+        "headers": [{"name": "From", "value": "\"Ana Pérez\" <ana@example.com>"}, {"name": "Subject", "value": "Informe"}],
+        "parts": [
+          {"mimeType": "text/plain", "body": {"data": "U2VndW5kbyBtZW5zYWplLCB0ZXh0byBwbGFubw"}},
+          {"mimeType": "text/html", "body": {"data": "PGI-aHRtbDwvYj4"}}
+        ]
+      }
+    },
+    {
+      "id": "m1", "threadId": "t1", "internalDate": "1700000100000", "labelIds": ["INBOX"], "snippet": "Primero &amp; mas",
+      "payload": {
+        "mimeType": "text/html",
+        "headers": [{"name": "From", "value": "bob@example.com"}, {"name": "Subject", "value": "Informe"}],
+        "body": {"data": "PHA-UHJpbWVybyAmYW1wOyBtYXM8L3A-"}
+      }
+    }
+  ]
+}
