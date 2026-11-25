@@ -636,21 +636,24 @@ describe("thread route and Slack-like text", () => {
     expect(store.get("item", id)!.source).toBe("Fake · DM");
   });
 
-  test("migration resolves raw markup in open items once", async () => {
+  test("migration fills labels of unlabeled tokens once, idempotently", async () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
-    conn.directQueue[acc.id] = [msg(acc.id, "m1", "hey <@U9> mira")];
+    conn.directQueue[acc.id] = [msg(acc.id, "m1", "hey <@U9> mira"), msg(acc.id, "m2", "ya <@U1|Ana> *ok*")];
     await app.sync.tick();
     const id = `msg-${acc.id}-m1`;
     expect(store.get("item", id)!.message!.text).toContain("<@U9>");
     let n = 0;
-    conn.resolveText = async (_a, t) => (n++, t.replace("<@U9>", "@Ana"));
-    await app.sync.tick();
+    conn.resolveText = async (_a, t) => (n++, t.replace("<@U9>", "<@U9|Ana>"));
     await app.sync.tick();
     const it = store.get("item", id)!;
-    expect(it.message!.text).toBe("hey @Ana mira");
+    expect(it.message!.text).toBe("hey <@U9|Ana> mira");
     expect(it.excerpt).toBe("hey @Ana mira");
-    expect(it.title).not.toContain("<@");
-    expect(n).toBeLessThanOrEqual(2); // text + title, only on the first pass
+    expect(it.title).not.toContain("<");
+    const calls = n;
+    await app.sync.tick();
+    expect(n).toBe(calls); // labeled items are not touched again
+    expect(store.get("item", id)!.message!.text).toBe("hey <@U9|Ana> mira");
+    expect(store.get("item", `msg-${acc.id}-m2`)!.message!.text).toBe("ya <@U1|Ana> *ok*");
   });
 });

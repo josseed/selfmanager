@@ -1,6 +1,7 @@
 // Provider-independent AI logic: prompts, data wrapping, batching and validation/sanitizing
 // of whatever the model returns. A provider (Claude Code, Codex) only supplies a `Backend`
 // that runs one prompt and returns text. Output is only text/data: nothing here sends anything.
+import { plainText } from "../connectors/slack-text";
 import type { Item, Message, Verdict } from "../model";
 import { AIError } from "./cli";
 import {
@@ -74,7 +75,7 @@ export function sanitizeTitle(s: unknown): string {
 }
 
 function fallbackTitle(m: Message): string {
-  return sanitizeTitle(m.text) || "Mensaje sin texto";
+  return sanitizeTitle(plainText(m.text)) || "Mensaje sin texto";
 }
 
 /** Strips a ```json fence some models add even when asked for bare JSON. */
@@ -189,7 +190,7 @@ export function createAI(rawBackend: Backend): AI {
     return [
       `<item source="${esc(item.source)}">`,
       `<titulo>${esc(item.title)}</titulo>`,
-      item.excerpt ? `<extracto>${esc(item.excerpt.slice(0, 1000))}</extracto>` : "",
+      item.excerpt ? `<extracto>${esc(plainText(item.excerpt).slice(0, 1000))}</extracto>` : "",
       `</item>`,
       `<hilo>\n${hiloOf(item, thread).map(messageBlock).join("\n")}\n</hilo>`,
     ]

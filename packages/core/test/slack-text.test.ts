@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { createSlackConnector } from "../src/connectors/slack";
-import { resolveSlackText } from "../src/connectors/slack-text";
+import { plainText, resolveSlackText } from "../src/connectors/slack-text";
 import type { ConnectorContext } from "../src/connectors/types";
 import type { Account, Message } from "../src/model";
 
@@ -9,26 +9,48 @@ const r = {
   channel: async (id: string) => ({ C1: "infra" })[id] ?? id,
 };
 
-describe("resolveSlackText", () => {
+describe("resolveSlackText (fills labels only)", () => {
   const table: [string, string][] = [
-    ["<@U1> me confirmas esto pls", "@Ana Ruiz me confirmas esto pls"],
-    ["hola <@U2|beto>", "hola @beto"],
-    ["<@UZZZ> ?", "@UZZZ ?"],
-    ["ve a <#C1|infra> o <#C1> o <#C9>", "ve a #infra o #infra o #C9"],
-    ["<!here> <!channel> <!everyone>", "@here @channel @everyone"],
-    ["<!subteam^S1|@devs> y <!subteam^S2>", "@devs y @grupo"],
-    ["<https://a.com/x|docs> y <https://b.com>", "docs (https://a.com/x) y https://b.com"],
-    ["<mailto:a@b.com|a@b.com> <mailto:c@d.com>", "a@b.com c@d.com"],
-    ["a &lt;b&gt; &amp; c", "a <b> & c"],
-    ["*negrita* _it_ `code` <@U1>", "*negrita* _it_ `code` @Ana Ruiz"],
-    ["<!date^1700000000^{date}|ayer>", "ayer"],
+    ["<@U1> me confirmas esto pls", "<@U1|Ana Ruiz> me confirmas esto pls"],
+    ["hola <@U2|beto>", "hola <@U2|beto>"],
+    ["<@UZZZ> ?", "<@UZZZ> ?"],
+    ["ve a <#C1|infra> o <#C1> o <#C9>", "ve a <#C1|infra> o <#C1|infra> o <#C9>"],
+    ["<!here> <!channel> <!everyone>", "<!here> <!channel> <!everyone>"],
+    ["<!subteam^S1|@devs> y <!subteam^S2>", "<!subteam^S1|@devs> y <!subteam^S2|@grupo>"],
+    ["<https://a.com/x|docs> y <https://b.com>", "<https://a.com/x|docs> y <https://b.com>"],
+    ["<mailto:a@b.com|a@b.com> <mailto:c@d.com>", "<mailto:a@b.com|a@b.com> <mailto:c@d.com>"],
+    ["a &lt;b&gt; &amp; c", "a &lt;b&gt; &amp; c"],
+    ["*negrita* _it_ ~x~ `code` <@U1> :tada:\n> cita", "*negrita* _it_ ~x~ `code` <@U1|Ana Ruiz> :tada:\n> cita"],
+    ["<!date^1700000000^{date}|ayer>", "<!date^1700000000^{date}|ayer>"],
   ];
   for (const [input, out] of table) test(input, async () => expect(await resolveSlackText(input, r)).toBe(out));
 
-  test("resolver failures fall back to the raw token and never throw", async () => {
+  test("names with token characters are sanitized and idempotent", async () => {
+    const odd = { user: async () => "A <b> | & C", channel: async () => "x" };
+    const once = await resolveSlackText("<@U1>", odd);
+    expect(once).toBe("<@U1|A b & C>".replace("&", "&amp;"));
+    expect(await resolveSlackText(once, odd)).toBe(once);
+  });
+
+  test("resolver failures leave the token unlabeled and never throw", async () => {
     const bad = { user: async () => { throw new Error("x"); }, channel: async () => { throw new Error("x"); } };
     expect(await resolveSlackText("<@U1> <#C1>", bad)).toBe("<@U1> <#C1>");
   });
+});
+
+describe("plainText", () => {
+  const table: [string, string][] = [
+    ["<@U1|Ana Ruiz> me confirmas", "@Ana Ruiz me confirmas"],
+    ["<@UZZZ> ?", "@UZZZ ?"],
+    ["<#C1|infra> <#C9>", "#infra #C9"],
+    ["<!here> <!channel> <!everyone>", "@here @channel @everyone"],
+    ["<!subteam^S1|@devs> <!subteam^S2>", "@devs @grupo"],
+    ["<https://a.com/x|docs> y <https://b.com>", "docs (https://a.com/x) y https://b.com"],
+    ["<mailto:a@b.com|a@b.com> <mailto:c@d.com>", "a@b.com c@d.com"],
+    ["a &lt;b&gt; &amp; c", "a <b> & c"],
+    ["*negrita* :tada: <!date^1700000000^{date}|ayer>", "*negrita* :tada: ayer"],
+  ];
+  for (const [input, out] of table) test(input, () => expect(plainText(input)).toBe(out));
 });
 
 const account: Account = { id: "acc1", spaceId: "sp1", kind: "slack", name: "Acme", me: "UME" };
@@ -70,8 +92,8 @@ describe("slack text, authors and where", () => {
     const place = { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" as const };
     const out = await s.slack.fetchNew(account, [place], { value: JSON.stringify({ C1: "1600000000.000000" }) });
     expect(out.messages.map((m) => m.author)).toEqual(["Name UA", "Name UA"]);
-    expect(out.messages[0].text).toBe("@Name UB @Name UB hola #infra");
-    expect(out.messages[1].text).toBe("@Name UA");
+    expect(out.messages[0].text).toBe("<@UB|Name UB> <@UB|Name UB> hola <#C1|infra>");
+    expect(out.messages[1].text).toBe("<@UA|Name UA>");
     expect(out.messages[0].where).toBe("#infra");
     expect(s.counts["users.info"]).toBe(2); // UA, UB
     expect(s.counts["conversations.info"] ?? 0).toBe(0); // seeded from the place
@@ -98,7 +120,7 @@ describe("slack text, authors and where", () => {
     });
     const r = await s.slack.fetchNew(account, [{ id: "acc1:C7", accountId: "acc1", name: "", kind: "channel" }], { value: null });
     expect(r.messages[0].where).toBeUndefined();
-    expect(r.messages[0].text).toBe("#C7");
+    expect(r.messages[0].text).toBe("<#C7>");
   });
 
   test("thread of a non-threaded message: window around it, oldest first, inclusive", async () => {

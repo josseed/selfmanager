@@ -48,6 +48,18 @@ export interface Message {
   accountId: Id;
   placeId: Id | null;
   author: string;
+  /**
+   * Message body. For Slack it is mrkdwn kept as-is (*bold*, _italic_, ~strike~, `code`,
+   * ```blocks```, > quotes, lists, :emoji:, line breaks) with every angle-bracket token's label filled in:
+   *   <@U123|Display Name>   user (plain <@U123> if unresolvable)
+   *   <#C123|canal>          channel
+   *   <!here> <!channel> <!everyone>   specials, unchanged
+   *   <!subteam^S123|@grupo> user group
+   *   <https://url|label> or <https://url>, <mailto:...>   links, unchanged
+   * HTML entities (&lt; &gt; &amp;) are KEPT ENCODED in the stored text, so a literal "<" typed by a
+   * user is never confused with a token; the UI decodes them when rendering. Use plainText()
+   * (connectors/slack-text) for the AI and list rows.
+   */
   text: string;
   at: string; // ISO
   url: string;
