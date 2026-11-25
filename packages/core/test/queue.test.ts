@@ -15,16 +15,12 @@ const base: Item = {
 };
 
 describe("queue", () => {
-  test("an agent waiting on you outranks a plain request", () => {
-    const waiting: Item = { ...base, id: "a", origin: "agent", agentRun: { adapter: "t3", sessionId: "1", projectName: "p", status: "waiting", reply: null, url: "", startedAt: base.waitingSince } };
-    const ask: Item = { ...base, id: "b", asksSomething: true };
-    expect(buildQueue([ask, waiting], now).map((e) => e.item.id)).toEqual(["a", "b"]);
-  });
-
-  test("items still being worked on by T3 sink below the rest", () => {
-    const inT3: Item = { ...base, id: "a", asksSomething: true, agentRun: { adapter: "t3", sessionId: "1", projectName: "p", status: "working", reply: null, url: "", startedAt: base.waitingSince } };
-    const ask: Item = { ...base, id: "b", asksSomething: true };
-    expect(buildQueue([inT3, ask], now)[0].item.id).toBe("b");
+  test("oldest first, regardless of reasons", () => {
+    const at = (min: number) => new Date(now.getTime() - min * 60_000).toISOString();
+    const waiting: Item = { ...base, id: "new", origin: "agent", waitingSince: at(5), agentRun: { adapter: "t3", sessionId: "1", projectName: "p", status: "waiting", reply: null, url: "", startedAt: at(5) } };
+    const ask: Item = { ...base, id: "mid", asksSomething: true, waitingSince: at(60) };
+    const plain: Item = { ...base, id: "old", waitingSince: at(600) };
+    expect(buildQueue([ask, waiting, plain], now).map((e) => e.item.id)).toEqual(["old", "mid", "new"]);
   });
 
   test("done, snoozed and informational items are hidden", () => {

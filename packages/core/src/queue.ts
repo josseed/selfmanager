@@ -34,7 +34,7 @@ export interface QueueEntry {
   score: number;
 }
 
-/** The "Ahora" queue: visible items, best first. */
+/** The "Ahora" queue: visible items, oldest first (by waitingSince). Reasons are labels only. */
 export function buildQueue(items: Item[], now = new Date()): QueueEntry[] {
   return items
     .filter((i) => isVisible(i, now))
@@ -42,5 +42,10 @@ export function buildQueue(items: Item[], now = new Date()): QueueEntry[] {
       const reasons = reasonsFor(item, now);
       return { item, reasons, score: reasons.reduce((s, x) => s + x.weight, 0) };
     })
-    .sort((a, b) => b.score - a.score || a.item.waitingSince.localeCompare(b.item.waitingSince));
+    .sort((a, b) => time(a.item.waitingSince) - time(b.item.waitingSince) || a.item.id.localeCompare(b.item.id));
+}
+
+function time(iso: string): number {
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? 0 : t;
 }
