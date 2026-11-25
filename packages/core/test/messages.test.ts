@@ -3,10 +3,10 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAdapter } from "../src/agents/types";
-import type { AI, Classification } from "../src/ai/types";
+import type { AI, AiHost, Classification } from "../src/ai/types";
 import { createApp } from "../src/app";
 import type { Cursor, MessageConnector } from "../src/connectors/types";
-import type { AppState } from "../src/contract";
+import type { AiProviderView, AppState } from "../src/contract";
 import type { Account, Message, Place } from "../src/model";
 import { Store } from "../src/store";
 
@@ -78,32 +78,58 @@ class FakeConnector implements MessageConnector {
 
 class FakeAI implements AI {
   ok = true;
+  fail: string | null = null;
   calls = { classify: 0, summarize: 0, draft: 0, prompt: 0 };
-  onUsage?: (u: { inputTokens: number; outputTokens: number; costUsd: number }) => void;
-  cost = 0.5;
+  constructor(readonly tag = "ia") {}
   async ready() { return this.ok; }
   async classify(_m: unknown, messages: Message[]): Promise<Classification[]> {
     this.calls.classify++;
-    this.onUsage?.({ inputTokens: 1, outputTokens: 1, costUsd: this.cost });
+    if (this.fail) throw new Error(this.fail);
     return messages.map((m) => ({
       messageId: m.id,
       verdict: m.text.includes("resuelto") ? "resolved" : m.text.includes("fyi") ? "info" : "work",
-      title: `IA: ${m.text}`,
+      title: `${this.tag}: ${m.text}`,
       asksSomething: true,
     }));
   }
   async summarize(messages: Message[]) {
     this.calls.summarize++;
-    this.onUsage?.({ inputTokens: 1, outputTokens: 1, costUsd: this.cost });
+    if (this.fail) throw new Error(this.fail);
     return messages.map((m) => ({ messageId: m.id, title: `Resumen: ${m.text}`, asksSomething: true }));
   }
-  async draft() { this.calls.draft++; return "borrador"; }
-  async agentPrompt() { this.calls.prompt++; return "haz esto"; }
+  async draft() { this.calls.draft++; if (this.fail) throw new Error(this.fail); return `borrador ${this.tag}`; }
+  async agentPrompt() { this.calls.prompt++; return `haz esto ${this.tag}`; }
+}
+
+const WORK = "/h/.claude-work";
+const PERSONAL = "/h/.claude-personal";
+const CODEX = "/h/.codex";
+const choice = (provider: "claude" | "codex", account: string) => ({ provider, account });
+
+/** Fake AiHost: one FakeAI per (provider, account); detection is a plain list. */
+class FakeHost implements AiHost {
+  ais = new Map<string, FakeAI>();
+  loggedOut = new Set<string>();
+  installed = { claude: true, codex: true };
+  async providers(): Promise<AiProviderView[]> {
+    const acc = (accounts: string[]) => accounts.map((a) => ({ account: a, label: a.split("-")[1] ?? "por defecto", loggedIn: !this.loggedOut.has(a) }));
+    return [
+      { provider: "claude", displayName: "Claude Code", installed: this.installed.claude, version: "2.1.330", accounts: acc([WORK, PERSONAL]) },
+      { provider: "codex", displayName: "Codex", installed: this.installed.codex, version: "0.171.0", accounts: acc([CODEX]) },
+    ];
+  }
+  get(account: string): FakeAI {
+    let a = this.ais.get(account);
+    if (!a) this.ais.set(account, (a = new FakeAI(account === WORK ? "IA" : account.split("/").pop())));
+    return a;
+  }
+  forChoice(c: { provider: string; account: string }): AI { return this.get(c.account); }
 }
 
 const TOKEN = "tok";
 let store: Store;
 let conn: FakeConnector;
+let host: FakeHost;
 let ai: FakeAI;
 let app: ReturnType<typeof createApp>;
 
@@ -135,8 +161,10 @@ async function setupMonitor(accountToken = "t1") {
 beforeEach(() => {
   store = new Store(mkdtempSync(join(tmpdir(), "sm-msg-")));
   conn = new FakeConnector();
-  ai = new FakeAI();
-  app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai });
+  host = new FakeHost();
+  ai = host.get(WORK);
+  store.setSetting("ai.default", JSON.stringify(choice("claude", WORK)));
+  app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host });
 });
 
 describe("accounts", () => {
@@ -256,7 +284,7 @@ describe("message engine", () => {
     expect(ai.calls.summarize).toBe(1);
 
     // Cursors survive a restart (new app over the same store).
-    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai });
+    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host });
     conn.cursorsSeen = [];
     await app.sync.tick();
     expect(conn.cursorsSeen.sort()).toEqual(["d1", "f3"]);
@@ -328,13 +356,15 @@ describe("message engine", () => {
     await app.sync.tick();
     expect(conn.calls).toEqual({ connect: 0, disconnect: 0, direct: 0, fetch: 0, send: 0 });
     expect(ai.calls).toEqual({ classify: 0, summarize: 0, draft: 0, prompt: 0 });
+    expect((await getState()).ai).toMatchObject({ providers: [], effective: null, ready: false });
+    expect((await call("POST", "/ai/choice", { scope: "app", choice: null })).status).toBe(409);
     expect((await call("POST", "/accounts", { kind: "fake", fields: { token: "x" } })).status).toBe(409);
     const item = store.list("item", "work")[0];
     expect((await call("POST", `/items/${item.id}/draft/generate`, {})).status).toBe(409);
   });
 
   test("scheduled passes honour the interval; forced ones run now", async () => {
-    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai, messageInterval: 60_000 });
+    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host, messageInterval: 60_000 });
     await mkSpace("A");
     await connect();
     await app.sync.tick(false);
@@ -346,44 +376,108 @@ describe("message engine", () => {
   });
 });
 
-describe("AI budget", () => {
-  test("usage accumulates per month; reaching the limit stops AI calls", async () => {
+describe("AI choice per space", () => {
+  const setChoice = (scope: string, c: unknown) => call("POST", "/ai/choice", { scope, choice: c });
+
+  test("state reports providers, default, override and effective choice", async () => {
+    store.deleteSettings("ai.default");
     await mkSpace("A");
-    expect((await call("POST", "/ai/key", { key: "sk-test", monthLimitUsd: 0.75 })).body.ai).toMatchObject({
-      configured: true, monthLimitUsd: 0.75, monthCostUsd: 0, limitReached: false,
-    });
-    const { acc, place } = await setupMonitor();
-    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "uno", place.id)];
-    await app.sync.tick(); // classify: 0.5
-    conn.directQueue[acc.id] = [msg(acc.id, "d1", "directo")];
-    await app.sync.tick(); // summarize: 1.0 total, over the limit
-    expect((await getState()).ai).toMatchObject({ monthCostUsd: 1, limitReached: true });
-    expect(ai.calls).toMatchObject({ classify: 1, summarize: 1 });
+    let ai0 = (await getState()).ai;
+    expect(ai0).toMatchObject({ appDefault: null, spaceChoice: null, effective: null, ready: false, error: null });
+    expect(ai0.providers.map((p) => p.provider)).toEqual(["claude", "codex"]);
 
-    conn.placeQueue[acc.id] = [msg(acc.id, "m2", "dos", place.id)];
-    conn.directQueue[acc.id] = [msg(acc.id, "d2", "directo 2")];
-    await app.sync.tick();
-    expect(ai.calls).toMatchObject({ classify: 1, summarize: 1 });
-    expect(store.get("item", `msg-${acc.id}-m2`)).toMatchObject({ verdict: "doubt", title: "dos" });
-    expect(store.get("item", `msg-${acc.id}-d2`)!.title).toBe("directo 2");
-
-    // User actions are blocked too.
-    const it = `msg-${acc.id}-d2`;
-    expect((await call("POST", `/items/${it}/draft/generate`, {})).status).toBe(409);
-    expect((await call("POST", `/items/${it}/agent/prompt`, {})).status).toBe(409);
-    // Raising the limit re-enables it.
-    expect((await call("POST", "/ai/key", { monthLimitUsd: null })).body.ai).toMatchObject({ monthLimitUsd: null, limitReached: false });
-    expect((await call("POST", `/items/${it}/draft/generate`, {})).status).toBe(200);
+    ai0 = (await setChoice("app", choice("claude", WORK))).body.ai;
+    expect(ai0).toMatchObject({ appDefault: choice("claude", WORK), spaceChoice: null, effective: choice("claude", WORK), ready: true });
+    ai0 = (await setChoice("space", choice("codex", CODEX))).body.ai;
+    expect(ai0).toMatchObject({ appDefault: choice("claude", WORK), spaceChoice: choice("codex", CODEX), effective: choice("codex", CODEX) });
+    ai0 = (await setChoice("space", null)).body.ai;
+    expect(ai0).toMatchObject({ spaceChoice: null, effective: choice("claude", WORK) });
+    ai0 = (await setChoice("app", null)).body.ai;
+    expect(ai0).toMatchObject({ appDefault: null, effective: null, ready: false });
   });
 
-  test("key route validates, saves and removes the key", async () => {
-    expect((await call("POST", "/ai/key", {})).status).toBe(400);
-    expect((await call("POST", "/ai/key", { monthLimitUsd: -1 })).status).toBe(400);
-    expect((await call("POST", "/ai/key", { key: 5 })).status).toBe(400);
-    expect((await call("POST", "/ai/key", { key: "sk-x" })).body.ai.configured).toBe(true);
-    const r = await call("POST", "/ai/key", { key: "" });
-    expect(r.body.ai.configured).toBe(false);
-    expect(JSON.stringify(r.body)).not.toContain("sk-x");
+  test("validates scope, provider and that the account is a detected folder", async () => {
+    await mkSpace("A");
+    expect((await call("POST", "/ai/choice", { choice: null })).status).toBe(400);
+    expect((await setChoice("global", null)).status).toBe(400);
+    expect((await call("POST", "/ai/choice", { scope: "app" })).status).toBe(400); // choice missing
+    expect((await setChoice("app", "claude")).status).toBe(400);
+    expect((await setChoice("app", { provider: "gpt", account: WORK })).status).toBe(400);
+    expect((await setChoice("app", { provider: "claude", account: 5 })).status).toBe(400);
+    expect((await setChoice("app", { provider: "claude", account: "/etc" })).status).toBe(400);
+    expect((await setChoice("app", { provider: "claude", account: CODEX })).status).toBe(400); // folder of the other CLI
+    expect((await setChoice("app", { provider: "codex", account: WORK })).status).toBe(400);
+    expect((await setChoice("app", choice("claude", PERSONAL))).status).toBe(200);
+  });
+
+  test("a space override needs an active space", async () => {
+    expect((await setChoice("space", choice("claude", WORK))).status).toBe(409);
+  });
+
+  test("each space uses its own effective choice (override or app default)", async () => {
+    const a = (await mkSpace("A")).activeSpaceId;
+    const accA = lastAccount((await connect("t1")).body);
+    const b = (await mkSpace("B")).activeSpaceId;
+    const accB = lastAccount((await connect("t2")).body);
+    await setChoice("space", choice("claude", PERSONAL)); // B overrides; A follows the default (work)
+    conn.directQueue[accA.id] = [msg(accA.id, "a1", "hola A")];
+    conn.directQueue[accB.id] = [msg(accB.id, "b1", "hola B")];
+    await app.sync.tick();
+    expect(host.get(WORK).calls.summarize).toBe(1);
+    expect(host.get(PERSONAL).calls.summarize).toBe(1);
+    expect(host.get(CODEX).calls.summarize).toBe(0);
+
+    // Draft/prompt routes follow the item's space.
+    const idB = `msg-${accB.id}-b1`;
+    expect((await call("POST", `/items/${idB}/draft/generate`, {})).body.draft).toBe("borrador .claude-personal");
+    await call("POST", "/space", { id: a });
+    const idA = `msg-${accA.id}-a1`;
+    expect((await call("POST", `/items/${idA}/draft/generate`, {})).body.draft).toBe("borrador IA");
+    expect((await call("POST", `/items/${idB}/draft/generate`, {})).status).toBe(404); // other space
+    expect(b).not.toBe(a);
+  });
+
+  test("an unusable choice (logged out, missing CLI) behaves like no AI and explains why", async () => {
+    await mkSpace("A");
+    const { acc } = await setupMonitor();
+    host.loggedOut.add(WORK);
+    conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
+    await app.sync.tick();
+    expect(ai.calls.summarize).toBe(0);
+    expect(store.get("item", `msg-${acc.id}-m1`)!.title).toBe("hola");
+    let s = (await getState()).ai;
+    expect(s).toMatchObject({ effective: null, ready: false });
+    expect(s.error).toContain(WORK);
+    const id = `msg-${acc.id}-m1`;
+    expect((await call("POST", `/items/${id}/draft/generate`, {})).status).toBe(409);
+
+    host.loggedOut.clear();
+    host.installed.claude = false;
+    s = (await getState()).ai;
+    expect(s).toMatchObject({ effective: null, ready: false });
+    expect(s.error).toContain("no está instalado");
+  });
+
+  test("error = last failure of the effective choice, cleared on success", async () => {
+    await mkSpace("A");
+    const { acc, place } = await setupMonitor();
+    ai.fail = "sesión vencida en /h/.claude-work";
+    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "uno", place.id)];
+    await app.sync.tick();
+    expect(store.get("item", `msg-${acc.id}-m1`)).toMatchObject({ verdict: "doubt", title: "uno" }); // fallback
+    expect((await getState()).ai.error).toBe("sesión vencida en /h/.claude-work");
+    // A failure of another choice does not show here.
+    expect(((await setChoice("space", choice("claude", PERSONAL))).body as AppState).ai.error).toBeNull();
+    await setChoice("space", null);
+    expect((await getState()).ai.error).toBe("sesión vencida en /h/.claude-work");
+    ai.fail = null;
+    conn.placeQueue[acc.id] = [msg(acc.id, "m2", "dos", place.id)];
+    await app.sync.tick();
+    expect((await getState()).ai.error).toBeNull();
+  });
+
+  test("the old API-key route is gone", async () => {
+    expect((await call("POST", "/ai/key", { key: "sk-x" })).status).toBe(404);
   });
 });
 
@@ -399,10 +493,10 @@ describe("drafts and agent prompts", () => {
   test("draft/generate stores the draft; agent/prompt returns a prompt", async () => {
     const id = await withItem();
     const d = await call("POST", `/items/${id}/draft/generate`, {});
-    expect(d.body.draft).toBe("borrador");
-    expect(store.get("item", id)!.draft).toBe("borrador");
+    expect(d.body.draft).toBe("borrador IA");
+    expect(store.get("item", id)!.draft).toBe("borrador IA");
     const p = await call("POST", `/items/${id}/agent/prompt`, {});
-    expect(p.body).toEqual({ prompt: "haz esto" });
+    expect(p.body).toEqual({ prompt: "haz esto IA" });
     expect((await call("POST", "/items/nope/draft/generate", {})).status).toBe(404);
   });
 
