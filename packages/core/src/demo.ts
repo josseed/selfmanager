@@ -91,6 +91,22 @@ export function seedDemo(store: Store, now = new Date()) {
       ...base, spaceId: "personal", id: "i-personal", origin: "direct", source: "Correo",
       title: "Confirmar la reserva del sábado", excerpt: "¿Nos confirmas la hora?", waitingSince: ago(now, 60), asksSomething: true,
     },
+    {
+      ...base, id: "i-snz-work", origin: "direct", source: "Slack · #producto", state: "snoozed", snoozedUntil: new Date(now.getTime() + 20 * 3600_000).toISOString(),
+      title: "Revisar el roadmap del trimestre", excerpt: "¿Puedes darle una mirada antes del lunes?", waitingSince: ago(now, 400), asksSomething: true,
+    },
+    {
+      ...base, id: "i-done-work", origin: "direct", source: "Correo", state: "done", closedAt: ago(now, 90), repliedAt: ago(now, 90),
+      title: "Factura de noviembre aprobada", excerpt: "Gracias por aprobar la factura.", waitingSince: ago(now, 500), asksSomething: false,
+    },
+    {
+      ...base, spaceId: "personal", id: "i-snz-personal", origin: "direct", source: "Correo", state: "snoozed", snoozedUntil: new Date(now.getTime() + 48 * 3600_000).toISOString(),
+      title: "Renovar el seguro del auto", excerpt: "Vence a fin de mes.", waitingSince: ago(now, 700), asksSomething: false,
+    },
+    {
+      ...base, spaceId: "personal", id: "i-done-personal", origin: "direct", source: "Correo", state: "done", closedAt: ago(now, 200),
+      title: "Pagar la matrícula del gimnasio", excerpt: "Recordatorio de pago.", waitingSince: ago(now, 900), asksSomething: false,
+    },
   ];
   items.forEach((i) => store.put("item", i));
   store.setSetting("activeSpace", work.id);

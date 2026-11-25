@@ -8,7 +8,7 @@ import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
 import { Notices, badgeCount } from "./notices";
-import { buildQueue } from "./queue";
+import { buildQueue, buildResolved, buildSnoozed } from "./queue";
 import type { Store } from "./store";
 import { Sync } from "./sync";
 
@@ -191,6 +191,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       spaces: spaces.map(({ id, name, letter, color }): SpaceView => ({ id, name, letter, color })),
       activeSpaceId: spaceId,
       queue: buildQueue(items),
+      snoozed: buildSnoozed(items),
+      resolved: buildResolved(items),
       monitors,
       accounts,
       agents: { projects, sessions, unassigned: all.filter((p) => p.spaceId === null), error: sync.error },
@@ -468,7 +470,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         store.deleteSettings(monitorCursorPrefix(mon.id));
         // Its messages stay readable but leave Ahora.
         for (const i of store.list("item", mon.spaceId)) {
-          if (i.monitorId === mon.id && i.state !== "done") store.update("item", i.id, { state: "done" });
+          if (i.monitorId === mon.id && i.state !== "done") store.update("item", i.id, { state: "done", closedAt: new Date().toISOString() });
         }
         store.delete("monitor", mon.id);
         return json(await state());
@@ -553,7 +555,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       } finally {
         sending.delete(item.id);
       }
-      return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), state: "done" }));
+      return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), closedAt: new Date().toISOString(), state: "done" }));
     }
 
     if (seg[0] === "items" && seg.length === 2) {
@@ -561,8 +563,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const b = await readBody();
       const action = b.action;
       switch (action) {
-        case "done": return json(store.update("item", item.id, { state: "done" }));
-        case "reopen": return json(store.update("item", item.id, { state: "open", snoozedUntil: null }));
+        case "done": return json(store.update("item", item.id, { state: "done", closedAt: new Date().toISOString() }));
+        case "reopen": return json(store.update("item", item.id, { state: "open", snoozedUntil: null, closedAt: null }));
         case "snooze": {
           const until = str(b, "until", 40, true) ?? null;
           if (until !== null && Number.isNaN(Date.parse(until))) throw bad("invalid until");

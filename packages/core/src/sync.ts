@@ -171,7 +171,7 @@ export class Sync {
             this.notices?.add(made, `wait-${made.waitingSince}`, made.source, `Te pregunta: ${made.title}`);
           }
         } else if (mine && mine.state !== "done" && mine.agentRun?.status === "waiting") {
-          store.update("item", id, { state: "done", agentRun: { ...mine.agentRun, status: s.status } });
+          store.update("item", id, { state: "done", closedAt: new Date().toISOString(), agentRun: { ...mine.agentRun, status: s.status } });
         }
       }
     }

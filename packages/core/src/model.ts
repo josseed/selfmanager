@@ -92,6 +92,8 @@ export interface Item {
   message?: Message | null;
   /** Set once a reply was sent from the app (by the user's click). */
   repliedAt?: string | null;
+  /** ISO: when it was marked done. Null/absent for open items and for items closed before this existed. */
+  closedAt?: string | null;
 }
 
 export interface AgentRun {
