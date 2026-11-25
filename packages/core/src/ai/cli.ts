@@ -77,9 +77,23 @@ export function childPath(home: string, base = process.env.PATH ?? ""): string {
 
 const PASSTHROUGH = ["LANG", "LC_ALL", "USER", "LOGNAME", "HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "SSL_CERT_FILE"];
 
+// Bun's os.userInfo() falls back to "unknown" when USER is unset (as in a GUI app), so ask the system.
+let user: string | null | undefined;
+function currentUser(): string | null {
+  if (user !== undefined) return user;
+  const r = Bun.spawnSync(["/usr/bin/id", "-un"]);
+  user = r.exitCode === 0 ? r.stdout.toString().trim() || null : null;
+  return user;
+}
+
 export function minimalEnv(extra: Record<string, string>, home = homedir(), src: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const env: Record<string, string> = { HOME: home, PATH: childPath(home, src.PATH) };
   for (const k of PASSTHROUGH) if (src[k]) env[k] = src[k] as string;
+  // Claude Code finds its login in the macOS Keychain by USER: without it every account looks logged out.
+  if (!env.USER) {
+    const user = currentUser();
+    if (user) env.USER = user;
+  }
   // The login of the CLI is what we want, never a key from the environment.
   return { ...env, ...extra };
 }

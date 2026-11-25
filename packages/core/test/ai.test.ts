@@ -393,3 +393,11 @@ describe("detection", () => {
     expect(await host.forChoice({ provider: "codex", account: "/h/.codex" }).ready()).toBe(true);
   });
 });
+
+test("minimalEnv pone USER aunque la app no lo tenga (Claude busca su sesión en el Llavero por USER)", async () => {
+  const { minimalEnv } = await import("../src/ai/cli");
+  const env = minimalEnv({}, "/Users/x", { PATH: "/usr/bin" });
+  expect(env.USER).toBeTruthy();
+  expect(env.USER).not.toBe("unknown");
+  expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+});
