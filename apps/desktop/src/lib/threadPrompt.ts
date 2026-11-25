@@ -12,9 +12,9 @@ export function simplePrompt(item: Item): string {
   return [item.title, item.excerpt].filter(Boolean).join("\n\n");
 }
 
-/** Title + whole conversation (oldest first) + link; drops the oldest messages beyond ~12k chars. */
-export function threadPrompt(item: Item, thread: ThreadRes): string {
-  const entries = thread.messages.map((m) => {
+/** Title + conversation (oldest first, minus `excluded` ids) + link; drops the oldest messages beyond ~12k chars. */
+export function threadPrompt(item: Item, thread: ThreadRes, excluded: ReadonlySet<string> = new Set()): string {
+  const entries = thread.messages.filter((m) => !excluded.has(m.id)).map((m) => {
     const mark = m.id === thread.focusId ? " (este mensaje)" : "";
     const lines = toPlainText(m.text).split("\n");
     return `— ${m.author} · ${fmtDate(m.at)}${mark}: ${lines.join("\n  ")}`;
@@ -27,4 +27,12 @@ export function threadPrompt(item: Item, thread: ThreadRes): string {
   while (skip < entries.length - 1 && size() > MAX_CHARS) skip++;
   const omitted = skip > 0 ? `… (${skip} mensajes anteriores omitidos)\n` : "";
   return head + omitted + entries.slice(skip).join("\n") + tail;
+}
+
+/** Instruction (trimmed) + "---" + attachment. With no instruction the attachment alone is sent (it already starts with the title). */
+export function composePrompt(instruction: string, attachment: string): string {
+  const ins = instruction.trim();
+  const att = attachment.trim();
+  if (!att) return ins;
+  return ins ? `${ins}\n\n---\n${att}` : att;
 }
