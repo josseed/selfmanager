@@ -1,0 +1,4 @@
+{
+  "UALICE": {"ok":true,"user":{"id":"UALICE","name":"alice","real_name":"Alice Ruiz","profile":{"display_name":"alice"}}},
+  "UBOB": {"ok":true,"user":{"id":"UBOB","name":"bob","real_name":"Bob Paz","profile":{"display_name":""}}}
+}
