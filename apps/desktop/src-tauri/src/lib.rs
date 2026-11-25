@@ -95,9 +95,17 @@ fn kill_core(app: &tauri::AppHandle) {
 }
 
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_notification::init());
+    // Off by default: the UI turns it on from Ajustes ("Abrir al iniciar sesión").
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_autostart::init(
+        tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+        None,
+    ));
+    builder
         .invoke_handler(tauri::generate_handler![core_endpoint, set_badge])
         .setup(|app| {
             let (tx, rx) = watch::channel(None);

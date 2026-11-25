@@ -7,6 +7,7 @@ import type { AiChoice, AppState, MonitorView, SpaceView } from "./contract";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
+import { Notices, badgeCount } from "./notices";
 import { buildQueue } from "./queue";
 import type { Store } from "./store";
 import { Sync } from "./sync";
@@ -143,8 +144,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval });
-  const sync = new Sync(store, adapter, intervals, engine);
+  const notices = new Notices(store);
+  const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices });
+  const sync = new Sync(store, adapter, intervals, engine, notices);
   const sending = new Set<string>(); // items with a reply in flight
 
   const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
@@ -193,6 +195,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       accounts,
       agents: { projects, sessions, unassigned: all.filter((p) => p.spaceId === null), error: sync.error },
       tools: { t3: sync.detection },
+      notices: notices.visible(spaceId).map(({ id, itemId, title, body }) => ({ id, itemId, title, body })),
+      badge: badgeCount(items),
+      settings: { notifications: notices.enabled() },
       connectors: await Promise.all(
         registry.list().map(async (c) => ({
           ...c.info,
@@ -319,7 +324,24 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (pathname === "/space") {
       const id = str(await readBody(), "id", 200)!;
       if (!store.get("space", id)) throw notFound();
+      if (id !== activeSpaceId()) notices.dropSpace(id);
       store.setSetting("activeSpace", id);
+      return json(await state());
+    }
+
+    if (pathname === "/notices/ack") {
+      const ids = (await readBody()).ids;
+      if (!Array.isArray(ids) || ids.length > 500 || ids.some((i) => typeof i !== "string")) throw bad("invalid ids");
+      notices.ack(ids as string[]);
+      return json(await state());
+    }
+
+    if (pathname === "/settings") {
+      const b = await readBody();
+      if (b.notifications !== undefined) {
+        if (typeof b.notifications !== "boolean") throw bad("invalid notifications");
+        notices.setEnabled(b.notifications);
+      }
       return json(await state());
     }
 

@@ -9,6 +9,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { VIEWS, type View } from "@/views";
 import type { QueueCtl } from "@/lib/queue";
+import { notify, setBadge } from "@/lib/native";
 
 function initialView(): View {
   const v = new URLSearchParams(window.location.search).get("view");
@@ -46,6 +47,20 @@ export function App() {
     window.addEventListener("focus", onFocus);
     return () => { alive.current = false; window.removeEventListener("focus", onFocus); };
   }, [refresh]);
+
+  // Native notifications for new notices (then ack), and the Dock badge.
+  const delivered = useRef(new Set<string>());
+  useEffect(() => {
+    const fresh = (state?.notices ?? []).filter((n) => !delivered.current.has(n.id));
+    if (fresh.length === 0) return;
+    fresh.forEach((n) => delivered.current.add(n.id));
+    void notify(fresh).then(async (handled) => {
+      if (!handled) { fresh.forEach((n) => delivered.current.delete(n.id)); return; }
+      try { await api.ackNotices(fresh.map((n) => n.id)); } catch { fresh.forEach((n) => delivered.current.delete(n.id)); }
+    });
+  }, [state?.notices]);
+  const badge = state?.badge;
+  useEffect(() => { if (badge !== undefined) void setBadge(badge); }, [badge]);
 
   // Poll fast while T3 is working on something sent from Ahora, slowly otherwise.
   const working = state?.queue.some((q) => q.item.agentRun?.status === "working") ?? false;

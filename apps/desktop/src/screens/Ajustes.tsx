@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, type AppState } from "../api";
 import { ConnectDialog, type ConnectorEntry } from "@/components/ConnectDialog";
@@ -11,6 +11,7 @@ import { Mark } from "@/components/Tag";
 import { Button } from "@/components/ui/button";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
 import { T3Status } from "@/components/T3Status";
+import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
 
 function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
@@ -44,6 +45,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
           {space && <SpaceSection key={space.id} space={space} busy={busy} run={run} />}
 
           <Cuentas state={state} busy={busy} run={run} />
+          <Sistema state={state} busy={busy} run={run} />
           <AiSection state={state} busy={busy} run={run} />
 
           <section>
@@ -210,5 +212,36 @@ function AiSection({ state, busy, run }: { state: AppState; busy: boolean; run: 
         )}
       </div>
     </section>
+  );
+}
+
+function Toggle({ on, label, disabled, onChange }: { on: boolean; label: string; disabled?: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <button
+      type="button" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}
+      className={`relative h-[18px] w-8 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-primary" : "bg-input"}`}
+    >
+      <span className={`absolute top-0.5 left-0.5 size-3.5 rounded-full bg-background shadow transition-transform ${on ? "translate-x-3.5" : ""}`} />
+    </button>
+  );
+}
+
+function Sistema({ state, busy, run }: { state: AppState; busy: boolean; run: Run }) {
+  const [login, setLogin] = useState<boolean | null>(null);
+  const [err, setErr] = useState(false);
+  useEffect(() => { void autostartEnabled().then(setLogin); }, []);
+  return (
+    <Section title="Avisos" hint="Común a todos los espacios; solo avisa el espacio activo.">
+      <Row k="Avisos">
+        <Toggle on={state.settings.notifications} label="Avisos" disabled={busy} onChange={(v) => run(() => api.setSettings({ notifications: v }))} />
+        <span className="text-xs text-muted-foreground">Notificación y globo en el Dock cuando algo te espera.</span>
+      </Row>
+      {inTauri() && (
+        <Row k="Abrir al iniciar sesión">
+          <Toggle on={login === true} label="Abrir al iniciar sesión" disabled={login === null} onChange={(v) => { setErr(false); setAutostart(v).then(setLogin, () => setErr(true)); }} />
+          {err && <span role="alert" className="text-xs text-urgent">No se pudo cambiar.</span>}
+        </Row>
+      )}
+    </Section>
   );
 }
