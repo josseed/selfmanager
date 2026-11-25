@@ -1,5 +1,6 @@
 import { detectT3 } from "./agents/t3";
 import type { AgentAdapter, Detection } from "./agents/types";
+import type { MessageEngine } from "./messages";
 import type { AgentProject, AgentSession, Item } from "./model";
 import type { Store } from "./store";
 
@@ -22,6 +23,7 @@ export class Sync {
     private store: Store,
     readonly adapter: AgentAdapter,
     private opts = { fast: 5_000, slow: 30_000 },
+    private engine: MessageEngine | null = null,
   ) {}
 
   start() {
@@ -47,14 +49,17 @@ export class Sync {
   private schedule(delay: number) {
     if (this.timer) clearTimeout(this.timer);
     this.timer = setTimeout(async () => {
-      await this.tick();
+      await this.tick(false);
       if (!this.stopped) this.schedule(this.working() ? this.opts.fast : this.opts.slow);
     }, delay);
   }
 
-  /** One pass. Concurrent calls share the same run. Never throws. */
-  tick(): Promise<void> {
-    this.running ??= this.run()
+  /**
+   * One pass. Concurrent calls share the same run. Never throws. `force` also runs the message
+   * engine now (the scheduled loop passes false: the engine then runs about once a minute).
+   */
+  tick(force = true): Promise<void> {
+    this.running ??= this.run(force)
       .catch((e) => void this.fail(e))
       .finally(() => (this.running = null));
     return this.running;
@@ -68,7 +73,7 @@ export class Sync {
     return msg;
   }
 
-  private async run() {
+  private async run(force: boolean) {
     if (this.store.getSetting("demo") === "1") return; // demo data never touches the real adapter
     const { store, adapter } = this;
 
@@ -106,6 +111,12 @@ export class Sync {
 
     await this.pollRuns();
     this.syncWaiting(assigned);
+
+    // 3. Messages from connectors. Forced passes wait for it; scheduled ones don't block agent polling.
+    if (this.engine) {
+      const done = this.engine.maybeRun(force);
+      if (force) await done;
+    }
   }
 
   /** Items sent to the agent: follow the thread; when it ends, bring the item back to the top. */

@@ -43,7 +43,13 @@ export interface AppState {
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
   connectors: (ConnectorInfo & { appConfigured: boolean })[];
   /** Wave 2: Claude. Never includes the key itself. */
-  ai: { configured: boolean; monthCostUsd: number; monthLimitUsd: number | null };
+  ai: {
+    configured: boolean;
+    monthCostUsd: number;
+    monthLimitUsd: number | null;
+    /** The monthly limit was reached: the core skips AI calls (fallback titles, verdict "doubt", no drafts). */
+    limitReached: boolean;
+  };
 }
 
 // ---- Requests --------------------------------------------------------------------------

@@ -3,8 +3,11 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { t3Adapter } from "./agents/t3";
+import type { AI } from "./ai/types";
 import { createApp } from "./app";
+import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import { seedDemo } from "./demo";
+import { secrets } from "./keychain";
 import { Store } from "./store";
 
 const dataDir = process.env.SM_DATA_DIR ?? join(homedir(), "Library/Application Support/dev.selfmanager.app");
@@ -13,7 +16,24 @@ const store = new Store(dataDir);
 // First run starts empty ("Primer inicio"); demo data only on request (POST /demo or SM_DEMO=1).
 if (process.env.SM_DEMO === "1" && store.list("space").length === 0) seedDemo(store);
 
-const app = createApp({ store, token, adapter: t3Adapter });
+// What connectors may use: the Keychain, fetch and "open this URL in the browser" (http/https only).
+const ctx: ConnectorContext = {
+  secrets,
+  fetch,
+  async openUrl(url) {
+    if (!/^https?:\/\//i.test(url)) throw new Error("only http(s) URLs can be opened");
+    Bun.spawn(["open", url], { stdout: "ignore", stderr: "ignore" });
+  },
+};
+
+// TODO(integración, olas 2/3): wire the real factories here, passing `ctx`:
+//   const connectors = [createSlackConnector(ctx), createGmailConnector(ctx), createDiscordConnector(ctx)];
+//   const ai = createClaudeAI({ getKey: () => secrets.get("connector:anthropic"), fetch, onUsage: () => {} });
+// (createApp chains its own onUsage on top of the AI's to accumulate the monthly cost.)
+const connectors: MessageConnector[] = [];
+const ai: AI | null = null;
+
+const app = createApp({ store, token, adapter: t3Adapter, connectors, ai, secrets });
 
 const server = Bun.serve({
   hostname: "127.0.0.1",
