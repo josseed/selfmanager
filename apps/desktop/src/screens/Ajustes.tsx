@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, type AppState } from "../api";
-import { ConnectDialog, type ConnectorEntry } from "@/components/ConnectDialog";
+import { ConnectDialog } from "@/components/ConnectDialog";
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { openExternal } from "@/lib/open";
 import { kindLabel, kindMark } from "../util";
@@ -128,7 +128,7 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
 }
 
 function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Run }) {
-  const [connecting, setConnecting] = useState<ConnectorEntry | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const kinds = [...new Set(state.accounts.map((a) => a.kind))];
   return (
@@ -137,9 +137,7 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
         <h2 className="text-[13px] font-medium">Cuentas</h2>
         <span className="text-xs text-muted-foreground">Las usas en Ahora y en tus monitores.</span>
         <span className="ml-auto flex items-center gap-1">
-          {state.connectors.map((c) => (
-            <Button key={c.kind} variant="ghost" size="xs" onClick={() => setConnecting(c)}><Plus />{c.displayName}</Button>
-          ))}
+          <Button variant="ghost" size="xs" onClick={() => setConnecting(true)}><Plus />Conectar cuenta</Button>
         </span>
       </div>
       <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
@@ -168,7 +166,7 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
           </div>
         ))}
       </div>
-      {connecting && <ConnectDialog key={connecting.kind} connector={connecting} onClose={() => setConnecting(null)} onState={(s) => { void run(async () => s); }} />}
+      {connecting && <ConnectDialog connectors={state.connectors} onClose={() => setConnecting(false)} onState={(s) => { void run(async () => s); }} />}
     </section>
   );
 }
