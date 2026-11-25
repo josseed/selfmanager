@@ -1,0 +1,304 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { createSlackConnector } from "../src/connectors/slack";
+import type { ConnectorContext } from "../src/connectors/types";
+import type { Account } from "../src/model";
+
+const fx = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, "fixtures/slack", name), "utf8"));
+const TOKEN = "xoxp-1111-secret-token-9999";
+
+type Req = { method: string; params: Record<string, string>; auth: string | null };
+type Handler = (p: Record<string, string>, n: number) => unknown;
+
+function setup(handlers: Record<string, Handler>) {
+  const store = new Map<string, string>();
+  const reqs: Req[] = [];
+  const counts: Record<string, number> = {};
+  const users = fx("users.json");
+  const all: Record<string, Handler> = {
+    "auth.test": () => fx("auth.test.json"),
+    "users.info": (p) => users[p.user] ?? { ok: false, error: "user_not_found" },
+    ...handlers,
+  };
+  const fetchFn = (async (url: string, init: RequestInit) => {
+    const method = String(url).replace("https://slack.com/api/", "");
+    const params = Object.fromEntries(new URLSearchParams(String(init.body)));
+    const headers = init.headers as Record<string, string>;
+    reqs.push({ method, params, auth: headers.authorization ?? null });
+    counts[method] = (counts[method] ?? 0) + 1;
+    const h = all[method];
+    const out = h ? h(params, counts[method]) : { ok: false, error: "unknown_method" };
+    if (out instanceof Response) return out;
+    return new Response(JSON.stringify(out), { status: 200 });
+  }) as unknown as typeof fetch;
+  const ctx: ConnectorContext = {
+    secrets: {
+      get: async (k) => store.get(k) ?? null,
+      set: async (k, v) => void store.set(k, v),
+      remove: async (k) => void store.delete(k),
+    },
+    fetch: fetchFn,
+    openUrl: async () => {},
+  };
+  return { ctx, store, reqs, slack: createSlackConnector(ctx) };
+}
+
+const account: Account = { id: "acc1", spaceId: "sp1", kind: "slack", name: "Acme", me: "UME" };
+const withToken = (s: ReturnType<typeof setup>) => s.store.set("account:acc1", TOKEN);
+const now = () => Date.now() / 1000;
+const ts = (ago: number) => (now() - ago).toFixed(6);
+
+describe("slack connector", () => {
+  test("info", () => {
+    const { slack } = setup({});
+    expect(slack.info).toMatchObject({ kind: "slack", displayName: "Slack", auth: "token", sendsAs: "you" });
+    expect(slack.info.fields).toHaveLength(1);
+    expect(slack.info.fields[0]).toMatchObject({ key: "token", secret: true, scope: "account" });
+  });
+
+  test("connect valida con auth.test y guarda el token en el llavero", async () => {
+    const s = setup({});
+    const a = await s.slack.connect("acc1", "sp1", { token: TOKEN });
+    expect(a).toEqual({ id: "acc1", spaceId: "sp1", kind: "slack", name: "Acme", me: "UME" });
+    expect(s.store.get("account:acc1")).toBe(TOKEN);
+    expect(s.reqs[0].auth).toBe(`Bearer ${TOKEN}`);
+  });
+
+  test("connect rechaza tokens que no son xoxp- sin llamar a Slack", async () => {
+    const s = setup({});
+    await expect(s.slack.connect("acc1", "sp1", { token: "xoxb-123" })).rejects.toThrow(/xoxp-/);
+    expect(s.reqs).toHaveLength(0);
+    expect(s.store.size).toBe(0);
+  });
+
+  test("connect con token inválido da error claro y no guarda nada", async () => {
+    const s = setup({ "auth.test": () => ({ ok: false, error: "invalid_auth" }) });
+    await expect(s.slack.connect("acc1", "sp1", { token: TOKEN })).rejects.toThrow(/no es válido/);
+    expect(s.store.size).toBe(0);
+  });
+
+  test("disconnect revoca y borra el secreto, aunque revoke falle", async () => {
+    const s = setup({ "auth.revoke": () => ({ ok: false, error: "boom" }) });
+    withToken(s);
+    await s.slack.disconnect(account);
+    expect(s.reqs.map((r) => r.method)).toEqual(["auth.revoke"]);
+    expect(s.store.size).toBe(0);
+  });
+
+  test("listPlaces pagina y devuelve canales", async () => {
+    const s = setup({
+      "users.conversations": (p) => (p.cursor === "PAGE2" ? fx("channels-page2.json") : fx("channels-page1.json")),
+    });
+    withToken(s);
+    const places = await s.slack.listPlaces(account);
+    expect(places).toEqual([
+      { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" },
+      { id: "acc1:C2", accountId: "acc1", name: "ventas", kind: "channel" },
+      { id: "acc1:C3", accountId: "acc1", name: "random", kind: "channel" },
+    ]);
+    expect(s.reqs.filter((r) => r.method === "users.conversations")).toHaveLength(2);
+  });
+
+  describe("fetchNew", () => {
+    const place = { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" as const };
+
+    test("sin cursor: últimas 24h, filtra bots, sistema y mensajes propios", async () => {
+      const t1 = ts(300), t2 = ts(200), t3 = ts(100), t4 = ts(50);
+      const s = setup({
+        "conversations.history": () => ({
+          ok: true,
+          messages: [
+            { ts: t4, user: "UBOB", text: "hilo", thread_ts: t1 },
+            { ts: t3, user: "UME", text: "mío" },
+            { ts: t2, subtype: "channel_join", user: "UBOB", text: "se unió" },
+            { ts: t2, bot_id: "B1", text: "bot" },
+            { ts: t1, user: "UALICE", text: "hola" },
+          ],
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.fetchNew(account, [place], { value: null });
+      expect(r.messages.map((m) => m.text)).toEqual(["hola", "hilo"]);
+      const [m1, m2] = r.messages;
+      expect(m1).toMatchObject({ id: `acc1:C1:${t1}`, accountId: "acc1", placeId: "acc1:C1", author: "alice", threadKey: `C1:${t1}` });
+      expect(m1.url).toBe(`https://acme.slack.com/archives/C1/p${t1.replace(".", "")}`);
+      expect(m2.author).toBe("Bob Paz");
+      expect(m2.threadKey).toBe(`C1:${t1}`);
+      expect(m2.url).toContain(`?thread_ts=${t1}&cid=C1`);
+      expect(JSON.parse(r.cursor.value!)).toEqual({ C1: t4 });
+      const h = s.reqs.find((x) => x.method === "conversations.history")!;
+      expect(h.params.limit).toBe("50");
+      expect(Math.abs(Number(h.params.oldest) - (now() - 86400))).toBeLessThan(5);
+      // un lookup por autor, sin N+1
+      expect(s.reqs.filter((x) => x.method === "users.info")).toHaveLength(2);
+    });
+
+    test("con cursor: pasa oldest y solo trae lo nuevo; conserva el cursor de otros canales", async () => {
+      const old = "1700000000.000100", fresh = "1700000100.000200";
+      const s = setup({
+        "conversations.history": (p) => ({
+          ok: true,
+          messages: [
+            { ts: fresh, user: "UALICE", text: "nuevo" },
+            { ts: old, user: "UALICE", text: "viejo" },
+          ].filter((m) => Number(m.ts) > Number(p.oldest)),
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.fetchNew(account, [place], { value: JSON.stringify({ C1: old, C9: "1.0" }) });
+      expect(r.messages.map((m) => m.text)).toEqual(["nuevo"]);
+      expect(s.reqs.find((x) => x.method === "conversations.history")!.params.oldest).toBe(old);
+      expect(JSON.parse(r.cursor.value!)).toEqual({ C1: fresh, C9: "1.0" });
+      const again = await s.slack.fetchNew(account, [place], r.cursor);
+      expect(again.messages).toHaveLength(0);
+      expect(JSON.parse(again.cursor.value!)).toEqual({ C1: fresh, C9: "1.0" });
+    });
+
+    test("error de Slack sale en español", async () => {
+      const s = setup({ "conversations.history": () => ({ ok: false, error: "channel_not_found" }) });
+      withToken(s);
+      await expect(s.slack.fetchNew(account, [place], { value: null })).rejects.toThrow(/no encontró el canal/);
+    });
+
+    test("missing_scope indica el permiso", async () => {
+      const s = setup({ "conversations.history": () => ({ ok: false, error: "missing_scope", needed: "channels:history" }) });
+      withToken(s);
+      await expect(s.slack.fetchNew(account, [place], { value: null })).rejects.toThrow(/channels:history/);
+    });
+  });
+
+  test("directToMe junta DMs/MPIMs y menciones sin duplicar", async () => {
+    const tDm = ts(500), tMention = ts(400), tDup = ts(300), tOwn = ts(200);
+    const s = setup({
+      "conversations.list": () => fx("ims.json"),
+      "conversations.history": (p) => ({
+        ok: true,
+        messages:
+          p.channel === "D1"
+            ? [
+                { ts: tDup, user: "UALICE", text: "dm que también menciona <@UME>" },
+                { ts: tDm, user: "UALICE", text: "dm" },
+              ]
+            : [],
+      }),
+      "search.messages": () => ({
+        ok: true,
+        messages: {
+          matches: [
+            { ts: tDup, user: "UALICE", text: "dm que también menciona <@UME>", channel: { id: "D1" }, permalink: "https://acme.slack.com/archives/D1/x" },
+            { ts: tMention, user: "UBOB", text: "hey <@UME>", channel: { id: "C1" }, permalink: `https://acme.slack.com/archives/C1/p1?thread_ts=${tMention}` },
+            { ts: tOwn, user: "UME", text: "yo <@UME>", channel: { id: "C1" }, permalink: "https://acme.slack.com/archives/C1/y" },
+          ],
+        },
+      }),
+    });
+    withToken(s);
+    const r = await s.slack.directToMe(account, { value: null });
+    expect(r.messages.map((m) => m.text)).toEqual(["dm", "hey <@UME>", "dm que también menciona <@UME>"]);
+    expect(new Set(r.messages.map((m) => m.id)).size).toBe(3);
+    expect(s.reqs.find((x) => x.method === "search.messages")!.params.query).toBe("<@UME>");
+    const cur = JSON.parse(r.cursor.value!);
+    expect(cur.D1).toBe(tDup);
+    expect(cur._mentions).toBe(tOwn);
+    // segunda vuelta con el cursor: nada nuevo
+    const s2 = await s.slack.directToMe(account, r.cursor);
+    expect(s2.messages).toHaveLength(0);
+  });
+
+  test("thread devuelve el hilo ordenado de más viejo a más nuevo", async () => {
+    const s = setup({
+      "conversations.replies": () => ({
+        ok: true,
+        messages: [
+          { ts: "1700000003.000000", user: "UBOB", text: "tres" },
+          { ts: "1700000001.000000", user: "UALICE", text: "uno", thread_ts: "1700000001.000000" },
+          { ts: "1700000002.000000", user: "UME", text: "dos", thread_ts: "1700000001.000000" },
+        ],
+      }),
+    });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000003.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+    const r = await s.slack.thread(account, msg);
+    expect(r.map((m) => m.text)).toEqual(["uno", "dos", "tres"]);
+    expect(s.reqs.find((x) => x.method === "conversations.replies")!.params).toMatchObject({ channel: "C1", ts: "1700000001.000000" });
+  });
+
+  test("thread de un mensaje suelto usa el historial reciente", async () => {
+    const s = setup({
+      "conversations.replies": () => ({ ok: true, messages: [{ ts: "1700000003.000000", user: "UBOB", text: "tres" }] }),
+      "conversations.history": () => ({
+        ok: true,
+        messages: [
+          { ts: "1700000003.000000", user: "UBOB", text: "tres" },
+          { ts: "1700000002.000000", user: "UALICE", text: "dos" },
+        ],
+      }),
+    });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000003.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000003.000000" };
+    const r = await s.slack.thread(account, msg);
+    expect(r.map((m) => m.text)).toEqual(["dos", "tres"]);
+  });
+
+  test("sendReply publica en el mismo canal con thread_ts del padre", async () => {
+    const s = setup({ "chat.postMessage": () => ({ ok: true, ts: "1.1" }) });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000003.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+    await s.slack.sendReply!(account, msg, "listo");
+    const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+    expect(post).toHaveLength(1);
+    expect(post[0].params).toEqual({ channel: "C1", thread_ts: "1700000001.000000", text: "listo" });
+  });
+
+  test("429: espera Retry-After una vez y reintenta", async () => {
+    const s = setup({
+      "users.conversations": (_p, n) =>
+        n === 1 ? new Response("{}", { status: 429, headers: { "retry-after": "0" } }) : fx("channels-page2.json"),
+    });
+    withToken(s);
+    const places = await s.slack.listPlaces(account);
+    expect(places).toHaveLength(1);
+    expect(s.reqs.filter((r) => r.method === "users.conversations")).toHaveLength(2);
+  });
+
+  test("429 persistente falla tras un solo reintento", async () => {
+    const s = setup({ "users.conversations": () => new Response("{}", { status: 429, headers: { "retry-after": "0" } }) });
+    withToken(s);
+    await expect(s.slack.listPlaces(account)).rejects.toThrow(/429/);
+    expect(s.reqs.filter((r) => r.method === "users.conversations")).toHaveLength(2);
+  });
+
+  test("el token nunca aparece en los errores", async () => {
+    const failures: Array<() => Promise<unknown>> = [];
+    const mk = (h: Record<string, Handler>) => {
+      const s = setup(h);
+      withToken(s);
+      return s;
+    };
+    const bad = { ok: false, error: `invalid_auth ${TOKEN}` };
+    const boom = { "users.conversations": () => bad, "conversations.history": () => bad, "chat.postMessage": () => bad };
+    let s = mk(boom);
+    failures.push(() => s.slack.listPlaces(account));
+    failures.push(() => s.slack.fetchNew(account, [{ id: "acc1:C1", accountId: "acc1", name: "x", kind: "channel" }], { value: null }));
+    failures.push(() => s.slack.sendReply!(account, { id: "a:C1:1", accountId: "acc1", placeId: null, author: "", text: "", at: "", url: "", threadKey: "C1:1" }, "x"));
+    failures.push(() => setup({ "auth.test": () => bad }).slack.connect("acc1", "sp1", { token: TOKEN }));
+    failures.push(() => setup({ "auth.test": () => new Response(`<html>${TOKEN}</html>`, { status: 502 }) }).slack.connect("acc1", "sp1", { token: TOKEN }));
+    const net = setup({});
+    (net.ctx as { fetch: unknown }).fetch = async () => {
+      throw new Error(`connect failed ${TOKEN}`);
+    };
+    failures.push(() => createSlackConnector(net.ctx).connect("acc1", "sp1", { token: TOKEN }));
+    failures.push(() => setup({}).slack.connect("acc1", "sp1", { token: TOKEN.replace("xoxp", "xoxb") }));
+    for (const f of failures) {
+      let err: unknown;
+      try {
+        await f();
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(Error);
+      expect(String((err as Error).message)).not.toContain("secret-token");
+    }
+  });
+});

@@ -1,0 +1,317 @@
+// Slack connector: user token (xoxp-…) created from docs/connectors/slack-app-manifest.json.
+// Reads what the user can see; the only write is chat.postMessage inside sendReply, which the
+// core calls after an explicit click. Incoming text is data. Tokens and bodies are never logged
+// nor included in thrown errors.
+import type { Account, Message, Place } from "../model";
+import type { ConnectorContext, Cursor, MessageConnector } from "./types";
+
+const API = "https://slack.com/api/";
+const DAY = 86400;
+const MAX_PER_PLACE = 50;
+const THREAD_MAX = 20;
+const MAX_PAGES = 20;
+const MENTIONS_KEY = "_mentions";
+
+type Json = Record<string, any>;
+type Params = Record<string, string | number | boolean | undefined>;
+type AuthInfo = { url: string; teamId: string };
+
+const ERRORS: Record<string, string> = {
+  invalid_auth: "El token de Slack no es válido. Crea uno nuevo desde la app.",
+  not_authed: "Falta el token de Slack.",
+  token_revoked: "El token de Slack fue revocado. Conéctalo de nuevo.",
+  token_expired: "El token de Slack venció. Conéctalo de nuevo.",
+  account_inactive: "La cuenta de Slack está desactivada.",
+  channel_not_found: "Slack no encontró el canal (¿fuiste removido o fue archivado?).",
+  not_in_channel: "No eres miembro de ese canal, así que Slack no deja leerlo ni escribir.",
+  is_archived: "El canal está archivado.",
+  msg_too_long: "El mensaje es demasiado largo para Slack.",
+  no_text: "El mensaje está vacío.",
+  restricted_action: "Tu workspace no permite esta acción.",
+  ratelimited: "Slack limitó las peticiones. Intenta de nuevo en un momento.",
+};
+
+const clean = (s: unknown) =>
+  String(s ?? "")
+    .replace(/xox[a-z]-[A-Za-z0-9-]*/gi, "")
+    .replace(/[^A-Za-z0-9_:,.-]/g, "")
+    .slice(0, 80);
+
+function slackError(method: string, j: Json): Error {
+  const code = clean(j.error) || "unknown";
+  if (code === "missing_scope") {
+    return new Error(`Falta un permiso de Slack para ${method}${j.needed ? ` (necesita ${clean(j.needed)})` : ""}. Agrégalo a la app y reinstálala.`);
+  }
+  return new Error(ERRORS[code] ?? `Slack devolvió un error en ${method} (${code}).`);
+}
+
+const tsToIso = (ts: string) => new Date(Number(ts) * 1000).toISOString();
+const fmtTs = (n: number) => n.toFixed(6);
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+function parseCursor(c: Cursor): Record<string, string> {
+  if (!c.value) return {};
+  try {
+    const o = JSON.parse(c.value);
+    return o && typeof o === "object" ? o : {};
+  } catch {
+    return {};
+  }
+}
+
+export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
+  const secretKey = (a: { id: string }) => `account:${a.id}`;
+  const auths = new Map<string, AuthInfo>();
+  const names = new Map<string, string>();
+
+  async function call(token: string, method: string, params: Params = {}): Promise<Json> {
+    const body = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined) body.set(k, String(v));
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let r: Response;
+      try {
+        r = await ctx.fetch(API + method, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" },
+          body,
+        });
+      } catch {
+        throw new Error(`No se pudo conectar con Slack (${method}). Revisa tu conexión.`);
+      }
+      if (r.status === 429) {
+        if (attempt === 0) {
+          const secs = Math.min(Math.max(Number(r.headers.get("retry-after") ?? 1) || 0, 0), 60);
+          await sleep(secs * 1000);
+          continue;
+        }
+        throw new Error("Slack limitó las peticiones (429) y sigue limitando. Intenta más tarde.");
+      }
+      let j: Json;
+      try {
+        j = await r.json();
+      } catch {
+        throw new Error(`Slack respondió algo inesperado en ${method} (HTTP ${r.status}).`);
+      }
+      if (!j.ok) throw slackError(method, j);
+      return j;
+    }
+    throw new Error("Slack limitó las peticiones. Intenta más tarde.");
+  }
+
+  async function tokenFor(account: Account): Promise<string> {
+    const t = await ctx.secrets.get(secretKey(account));
+    if (!t) throw new Error("No hay token de Slack guardado para esta cuenta. Conéctala de nuevo.");
+    return t;
+  }
+
+  async function authInfo(account: Account, token: string): Promise<AuthInfo> {
+    let a = auths.get(account.id);
+    if (!a) {
+      const j = await call(token, "auth.test");
+      a = { url: String(j.url ?? "").replace(/\/?$/, "/"), teamId: String(j.team_id ?? "") };
+      auths.set(account.id, a);
+    }
+    return a;
+  }
+
+  async function paged(token: string, method: string, params: Params, key: string): Promise<Json[]> {
+    const out: Json[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const j = await call(token, method, { ...params, limit: 200, cursor });
+      out.push(...(j[key] ?? []));
+      cursor = j.response_metadata?.next_cursor || undefined;
+      if (!cursor) break;
+    }
+    return out;
+  }
+
+  async function authorName(account: Account, token: string, id: string | undefined): Promise<string> {
+    if (!id) return "?";
+    const k = `${account.id}:${id}`;
+    const hit = names.get(k);
+    if (hit) return hit;
+    let name = id;
+    try {
+      const j = await call(token, "users.info", { user: id });
+      const p = j.user ?? {};
+      name = p.profile?.display_name || p.real_name || p.name || id;
+    } catch {
+      /* keep the id as name */
+    }
+    names.set(k, name);
+    return name;
+  }
+
+  const permalink = (info: AuthInfo, channel: string, ts: string, threadTs?: string) =>
+    `${info.url}archives/${channel}/p${ts.replace(".", "")}` + (threadTs && threadTs !== ts ? `?thread_ts=${threadTs}&cid=${channel}` : "");
+
+  const isHuman = (m: Json, me: string | undefined) =>
+    (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !m.bot_id && !!m.user && m.user !== me;
+
+  async function toMessage(account: Account, token: string, info: AuthInfo, channel: string, m: Json, url?: string): Promise<Message> {
+    const threadTs: string = m.thread_ts ?? m.ts;
+    return {
+      id: `${account.id}:${channel}:${m.ts}`,
+      accountId: account.id,
+      placeId: `${account.id}:${channel}`,
+      author: await authorName(account, token, m.user),
+      text: String(m.text ?? ""),
+      at: tsToIso(m.ts),
+      url: url ?? permalink(info, channel, m.ts, m.thread_ts),
+      threadKey: `${channel}:${threadTs}`,
+    };
+  }
+
+  /** History of one conversation since a ts (null → last 24h), oldest first, humans only. */
+  async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined) {
+    const oldest = since ?? fmtTs(Date.now() / 1000 - DAY);
+    const j = await call(token, "conversations.history", { channel, oldest, limit: MAX_PER_PLACE });
+    const raw: Json[] = (j.messages ?? []).filter((m: Json) => Number(m.ts) > Number(oldest));
+    const latest = raw.reduce<string | undefined>((a, m) => (!a || Number(m.ts) > Number(a) ? m.ts : a), undefined);
+    const kept = raw.filter((m) => isHuman(m, account.me)).sort((a, b) => Number(a.ts) - Number(b.ts));
+    const messages: Message[] = [];
+    for (const m of kept) messages.push(await toMessage(account, token, info, channel, m));
+    return { messages, latest };
+  }
+
+  const placeChannel = (account: Account, place: Place) =>
+    place.id.startsWith(account.id + ":") ? place.id.slice(account.id.length + 1) : place.id;
+
+  const byTime = (a: Message, b: Message) => Date.parse(a.at) - Date.parse(b.at);
+
+  return {
+    info: {
+      kind: "slack",
+      displayName: "Slack",
+      auth: "token",
+      sendsAs: "you",
+      fields: [
+        {
+          key: "token",
+          label: "Token de usuario (xoxp-…)",
+          secret: true,
+          scope: "account",
+          help: "Crea una app en api.slack.com/apps con «From a manifest» pegando docs/connectors/slack-app-manifest.json, instálala y copia el «User OAuth Token».",
+        },
+      ],
+    },
+
+    async connect(id, spaceId, fields) {
+      const token = (fields.token ?? "").trim();
+      if (!token.startsWith("xoxp-")) {
+        throw new Error("El token debe ser un token de usuario de Slack (empieza con xoxp-). Los tokens de bot (xoxb-) no sirven: no ven tus mensajes.");
+      }
+      const j = await call(token, "auth.test");
+      const account: Account = { id, spaceId, kind: "slack", name: String(j.team ?? j.team_id ?? "Slack"), me: String(j.user_id ?? "") };
+      auths.set(id, { url: String(j.url ?? "").replace(/\/?$/, "/"), teamId: String(j.team_id ?? "") });
+      await ctx.secrets.set(secretKey(account), token);
+      return account;
+    },
+
+    async disconnect(account) {
+      const token = await ctx.secrets.get(secretKey(account));
+      if (token) {
+        try {
+          await call(token, "auth.revoke");
+        } catch {
+          /* best effort */
+        }
+      }
+      auths.delete(account.id);
+      await ctx.secrets.remove(secretKey(account));
+    },
+
+    async listPlaces(account) {
+      const token = await tokenFor(account);
+      const chans = await paged(token, "users.conversations", { types: "public_channel,private_channel", exclude_archived: true }, "channels");
+      return chans
+        .filter((c) => c.id && c.name && c.is_member !== false)
+        .map((c): Place => ({ id: `${account.id}:${c.id}`, accountId: account.id, name: String(c.name), kind: "channel" }));
+    },
+
+    async fetchNew(account, places, since) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const cur = parseCursor(since);
+      const next = { ...cur };
+      const messages: Message[] = [];
+      for (const place of places) {
+        const channel = placeChannel(account, place);
+        const r = await historySince(account, token, info, channel, cur[channel]);
+        messages.push(...r.messages);
+        if (r.latest) next[channel] = r.latest;
+      }
+      return { messages: messages.sort(byTime), cursor: { value: JSON.stringify(next) } };
+    },
+
+    async directToMe(account, since) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const cur = parseCursor(since);
+      const next = { ...cur };
+      const seen = new Map<string, Message>();
+
+      const convs = await paged(token, "conversations.list", { types: "im,mpim", exclude_archived: true }, "channels");
+      for (const c of convs) {
+        if (!c.id || c.is_user_deleted) continue;
+        const r = await historySince(account, token, info, c.id, cur[c.id]);
+        for (const m of r.messages) seen.set(m.id, m);
+        if (r.latest) next[c.id] = r.latest;
+      }
+
+      const mentionsFrom = cur[MENTIONS_KEY] ?? fmtTs(Date.now() / 1000 - DAY);
+      const s = await call(token, "search.messages", { query: `<@${account.me}>`, sort: "timestamp", sort_dir: "desc", count: MAX_PER_PLACE });
+      let latestMention: string | undefined;
+      for (const m of (s.messages?.matches ?? []) as Json[]) {
+        const channel = m.channel?.id;
+        if (!channel || !m.ts || Number(m.ts) <= Number(mentionsFrom)) continue;
+        if (!latestMention || Number(m.ts) > Number(latestMention)) latestMention = m.ts;
+        if (m.user === account.me || m.bot_id || m.subtype === "bot_message") continue;
+        const id = `${account.id}:${channel}:${m.ts}`;
+        if (seen.has(id)) continue;
+        let threadTs: string | undefined;
+        try {
+          threadTs = new URL(String(m.permalink)).searchParams.get("thread_ts") ?? undefined;
+        } catch {
+          /* no permalink */
+        }
+        seen.set(id, await toMessage(account, token, info, channel, { ...m, thread_ts: threadTs }, m.permalink || undefined));
+      }
+      if (latestMention) next[MENTIONS_KEY] = latestMention;
+
+      return { messages: [...seen.values()].sort(byTime), cursor: { value: JSON.stringify(next) } };
+    },
+
+    async thread(account, message) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const i = message.threadKey.indexOf(":");
+      const channel = message.threadKey.slice(0, i);
+      const threadTs = message.threadKey.slice(i + 1);
+      const j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200 });
+      let raw: Json[] = (j.messages ?? []) as Json[];
+      if (raw.length <= 1) {
+        const ts = message.id.slice(message.id.lastIndexOf(":") + 1);
+        const h = await call(token, "conversations.history", { channel, latest: ts, inclusive: true, limit: THREAD_MAX });
+        raw = (h.messages ?? []) as Json[];
+      }
+      raw = raw.filter((m) => !m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share");
+      raw.sort((a, b) => Number(a.ts) - Number(b.ts));
+      if (raw.length > THREAD_MAX) raw = [raw[0], ...raw.slice(-(THREAD_MAX - 1))];
+      const out: Message[] = [];
+      for (const m of raw) out.push(await toMessage(account, token, info, channel, m));
+      return out;
+    },
+
+    async sendReply(account, inReplyTo, text) {
+      const token = await tokenFor(account);
+      const i = inReplyTo.threadKey.indexOf(":");
+      await call(token, "chat.postMessage", {
+        channel: inReplyTo.threadKey.slice(0, i),
+        thread_ts: inReplyTo.threadKey.slice(i + 1),
+        text,
+      });
+    },
+  };
+}
