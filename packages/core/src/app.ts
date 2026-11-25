@@ -577,6 +577,12 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       }
     }
 
+    if (seg[0] === "items" && seg.length === 4 && seg[2] === "agent" && seg[3] === "clear") {
+      const item = activeItem(seg[1]);
+      notices.dropItem(item.id);
+      return json(store.update("item", item.id, { agentRun: null }));
+    }
+
     if (seg[0] === "items" && seg[2] === "agent" && (seg.length === 3 || (seg.length === 4 && seg[3] === "reply"))) {
       const item = activeItem(seg[1]);
       const b = await readBody();
@@ -594,6 +600,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         const updated = store.update("item", item.id, {
           agentRun: { adapter: adapter.kind, sessionId: session.id, projectName: project.name, status: "working", reply: null, url: session.url, startedAt: now },
         });
+        notices.dropItem(item.id);
         sync.poke();
         return json(updated);
       }

@@ -19,6 +19,7 @@ class Fake implements AgentAdapter {
   threads: Record<string, { status: AgentStatus; lastReply: string | null }> = {};
   failList: string | null = null;
   starts: string[] = [];
+  gets = 0;
   sends: string[] = [];
   async detect() { return { installed: true, running: true }; }
   async listProjects() {
@@ -28,14 +29,17 @@ class Fake implements AgentAdapter {
   async listSessions(id: string) { return this.sessions[id] ?? []; }
   async start(projectId: string, prompt: string) {
     this.starts.push(prompt);
-    this.threads["th1"] = { status: "working", lastReply: null };
-    return { id: "th1", adapter: "t3", projectId, title: "t", status: "working" as const, lastMessage: "", updatedAt: new Date().toISOString(), url: "u" };
+    const id = `th${this.starts.length}`;
+    this.threads[id] = { status: "working", lastReply: null };
+    return { id, adapter: "t3", projectId, title: "t", status: "working" as const, lastMessage: "", updatedAt: new Date().toISOString(), url: "u" };
   }
   async send(id: string, text: string) {
     this.sends.push(text);
     this.threads[id] = { status: "working", lastReply: null };
   }
-  async get(id: string) { return { ...this.threads[id], url: "u" }; }
+  async get(id: string) {
+    this.gets++;
+    return { ...this.threads[id], url: "u" }; }
 }
 
 const TOKEN = "tok";
@@ -182,6 +186,51 @@ describe("agent runs", () => {
     expect(f.body.agentRun.status).toBe("working");
     expect(fake.sends).toEqual(["gracias"]);
     expect((await call("POST", "/items/i1/agent/reply", { text: "x" })).status).toBe(409);
+  });
+
+  test("clear works for every status and keeps the item", async () => {
+    await setup();
+    for (const status of ["working", "waiting", "done", "failed"] as const) {
+      store.update("item", "i1", { agentRun: { adapter: "t3", sessionId: "x", projectName: "alpha", status, reply: "r", url: "u", startedAt: "2026-01-01T00:00:00Z" } });
+      const r = await call("POST", "/items/i1/agent/clear", {});
+      expect(r.status).toBe(200);
+      expect(r.body.agentRun).toBeNull();
+      expect(store.get("item", "i1")).toMatchObject({ agentRun: null, state: "open" });
+    }
+    expect((await call("POST", "/items/nope/agent/clear", {})).status).toBe(404);
+  });
+
+  test("clear on another space's item is 404", async () => {
+    const a = (await mkSpace("A")).activeSpaceId;
+    const b = (await mkSpace("B")).activeSpaceId;
+    store.put("item", { ...item("ia", a), agentRun: { adapter: "t3", sessionId: "x", projectName: "alpha", status: "done", reply: null, url: "u", startedAt: "2026-01-01T00:00:00Z" } });
+    expect(b).not.toBe(a);
+    expect((await call("POST", "/items/ia/agent/clear", {})).status).toBe(404);
+    expect(store.get("item", "ia")!.agentRun).not.toBeNull();
+  });
+
+  test("re-send after done replaces the run; while working is 409", async () => {
+    await setup();
+    await call("POST", "/items/i1/agent", { projectId: "p1", prompt: "uno" });
+    expect((await call("POST", "/items/i1/agent", { projectId: "p1", prompt: "dos" })).status).toBe(409);
+    fake.threads["th1"] = { status: "done", lastReply: "listo" };
+    await app.sync.tick();
+    const r = await call("POST", "/items/i1/agent", { projectId: "p1", prompt: "dos" });
+    expect(r.status).toBe(200);
+    expect(r.body.agentRun).toMatchObject({ status: "working", sessionId: "th2" });
+    expect(fake.starts).toEqual(["uno", "dos"]);
+  });
+
+  test("sync stops polling a cleared run", async () => {
+    await setup();
+    await call("POST", "/items/i1/agent", { projectId: "p1", prompt: "uno" });
+    await app.sync.tick();
+    expect(fake.gets).toBeGreaterThan(0);
+    await call("POST", "/items/i1/agent/clear", {});
+    fake.gets = 0;
+    await app.sync.tick();
+    await app.sync.tick();
+    expect(fake.gets).toBe(0);
   });
 
   test("nothing is sent by the sync on its own", async () => {

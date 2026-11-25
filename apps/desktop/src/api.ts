@@ -57,6 +57,7 @@ export const api = {
   refreshAgents: () => post<AppState>("/agents/refresh", {}),
   itemAction: (id: string, body: ItemActionReq) => post<Item>(`/items/${enc(id)}`, body),
   sendToAgent: (id: string, body: SendToAgentReq) => post<Item>(`/items/${enc(id)}/agent`, body),
+  clearAgent: (id: string) => post<Item>(`/items/${enc(id)}/agent/clear`, {}),
   agentReply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/agent/reply`, { text } satisfies AgentReplyReq),
   ackNotices: (ids: string[]) => post<AppState>("/notices/ack", { ids } satisfies AckNoticesReq),
   setSettings: (body: SettingsReq) => post<AppState>("/settings", body),

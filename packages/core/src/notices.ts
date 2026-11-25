@@ -79,6 +79,11 @@ export class Notices {
     this.save(this.load().filter((n) => !gone.has(n.id)));
   }
 
+  /** The item's agent run was cleared or replaced: its pending notices no longer apply. */
+  dropItem(itemId: string) {
+    this.save(this.load().filter((n) => n.itemId !== itemId));
+  }
+
   /** The user switched to this space: whatever piled up there is not replayed. */
   dropSpace(spaceId: string) {
     this.save(this.load().filter((n) => n.spaceId !== spaceId));

@@ -102,6 +102,16 @@ export interface ItemActionReq {
  */
 export interface SendToAgentReq { projectId: string; prompt: string; title?: string }
 
+/**
+ * Re-sending: POST /items/:id/agent also works when the item already has a run that is not
+ * "working"; the new run replaces the old one (409 only while it is "working").
+ *
+ * POST /items/:id/agent/clear — "Quitar": detach the T3 session from the item (any status,
+ * including "working": the sync stops polling it). Sets `agentRun` to null and returns the Item.
+ * The session itself stays in T3 (its CLI cannot delete or archive threads). 404 if the item
+ * is not in the active space.
+ */
+
 /** POST /items/:id/agent/reply — follow up in the same thread (answer a question). Returns the Item. */
 export interface AgentReplyReq { text: string }
 

@@ -128,6 +128,8 @@ export class Sync {
       if (!run || run.status !== "working" || run.adapter !== this.adapter.kind) continue;
       try {
         const r = await this.adapter.get(run.sessionId);
+        // Cleared or replaced while we were waiting on the adapter: drop this result.
+        if (this.store.get("item", item.id)?.agentRun?.sessionId !== run.sessionId) continue;
         if (r.status === "working") {
           this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
         } else if (ENDED.has(r.status)) {

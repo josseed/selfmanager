@@ -93,7 +93,9 @@ const toneOf = (t: QueueEntry["reasons"][number]["tone"]): Tone => (t === "urgen
 
 const RUN_LABEL = { working: "Trabajando…", waiting: "Te pregunta algo", done: "Respondió", failed: "Falló" } as const;
 
-function T3Block({ item, run, refresh }: { item: QueueEntry["item"]; run: NonNullable<QueueEntry["item"]["agentRun"]>; refresh: () => void }) {
+function T3Block({ item, run, state, refresh }: { item: QueueEntry["item"]; run: NonNullable<QueueEntry["item"]["agentRun"]>; state: AppState; refresh: () => void }) {
+  const [resend, setResend] = useState(false);
+  const [confirm, setConfirm] = useState(false);
   const [open, setOpen] = useState(run.status === "waiting");
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -103,6 +105,11 @@ function T3Block({ item, run, refresh }: { item: QueueEntry["item"]; run: NonNul
     setError(null);
     try { await api.agentReply(item.id, text.trim()); setText(""); refresh(); } catch { setError("No se pudo enviar la respuesta."); } finally { setBusy(false); }
   };
+  const clear = async () => {
+    setBusy(true);
+    setError(null);
+    try { await api.clearAgent(item.id); refresh(); } catch { setError("No se pudo quitar la sesión."); setBusy(false); }
+  };
   return (
     <div className="rounded-md border bg-background/60 p-3">
       <div className="flex items-center gap-2 text-xs">
@@ -111,6 +118,26 @@ function T3Block({ item, run, refresh }: { item: QueueEntry["item"]; run: NonNul
         <span className="text-muted-foreground">T3 · {run.projectName} · {ago(run.startedAt)}</span>
         <button type="button" onClick={() => openExternal(run.url)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir en T3<ExternalLink className="size-3" /></button>
       </div>
+      <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+        {run.status === "working" ? (
+          <Tooltip>
+            <TooltipTrigger asChild><span tabIndex={0}><Button type="button" variant="ghost" size="xs" disabled>Volver a enviar</Button></span></TooltipTrigger>
+            <TooltipContent>T3 está trabajando</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button type="button" variant="ghost" size="xs" onClick={() => setResend(true)}>Volver a enviar</Button>
+        )}
+        {confirm ? (
+          <span className="inline-flex items-center gap-1">
+            <span className="text-muted-foreground">¿Quitar la sesión de este ítem? Seguirá en T3.</span>
+            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void clear()}>Sí, quitar</Button>
+            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>No</Button>
+          </span>
+        ) : (
+          <Button type="button" variant="ghost" size="xs" onClick={() => setConfirm(true)}>Quitar</Button>
+        )}
+      </div>
+      {resend && <SendToT3 item={item} state={state} open={resend} onOpenChange={setResend} onSent={refresh} />}
       {run.reply && (
         <div className="mt-2">
           <div className={cn("whitespace-pre-wrap text-foreground/90", !open && "line-clamp-3")}>{run.reply}</div>
@@ -211,7 +238,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         </div>
         {item.excerpt && <MessageText text={item.excerpt} className="text-foreground/85" />}
         {message && <Conversation itemId={item.id} />}
-        {run && <T3Block item={item} run={run} refresh={refresh} />}
+        {run && <T3Block item={item} run={run} state={state} refresh={refresh} />}
 
         {(message || item.draft !== null) && (
           <div className="flex flex-col gap-1.5">
