@@ -34,6 +34,12 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "externalBin": ["binaries/sm-core"]
+    "externalBin": ["binaries/sm-core"],
+    "category": "public.app-category.productivity",
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "hardenedRuntime": true,
+      "entitlements": "Entitlements.plist"
+    }
   }
 }

@@ -7,6 +7,8 @@
     "build": "pnpm --filter @selfmanager/desktop tauri build",
     "core": "pnpm --filter @selfmanager/core dev",
     "test": "pnpm -r test",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "release:mac": "scripts/release-mac.sh",
+    "release:mac:sign-only": "scripts/release-mac.sh --sign-only"
   }
 }
