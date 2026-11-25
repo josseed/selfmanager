@@ -1,6 +1,7 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Sparkles } from "lucide-react";
-import { api, type AppState, type Item } from "@/api";
+import { api, type AppState, type Item, type ThreadRes } from "@/api";
+import { simplePrompt, threadPrompt } from "@/lib/threadPrompt";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/field";
@@ -19,7 +20,27 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
   const last = lastUsed();
   const [projectId, setProjectId] = useState(projects.find((p) => p.id === last)?.id ?? projects[0]?.id ?? "");
   const [title, setTitle] = useState(item.title);
-  const [prompt, setPrompt] = useState([item.title, item.excerpt].filter(Boolean).join("\n\n"));
+  const [prompt, setPrompt] = useState(simplePrompt(item));
+  const [edited, setEdited] = useState(false);
+  const [include, setInclude] = useState(true);
+  const [thread, setThread] = useState<ThreadRes | null>(null);
+  const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
+  const hasThread = !!item.message;
+
+  useEffect(() => {
+    if (!open || !hasThread) return;
+    let live = true;
+    setThreadState("loading");
+    api.thread(item.id)
+      .then((t) => { if (live) { setThread(t); setThreadState("idle"); } })
+      .catch(() => { if (live) setThreadState("error"); });
+    return () => { live = false; };
+  }, [open, hasThread, item.id]);
+
+  useEffect(() => {
+    if (edited) return;
+    setPrompt(include && thread ? threadPrompt(item, thread) : simplePrompt(item));
+  }, [thread, include, edited, item]);
   const [generating, setGenerating] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -27,7 +48,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
   const generate = async () => {
     setGenerating(true);
     setError(null);
-    try { setPrompt((await api.agentPrompt(item.id)).prompt); } catch { setError("No se pudo generar con IA."); } finally { setGenerating(false); }
+    try { setPrompt((await api.agentPrompt(item.id)).prompt); setEdited(true); } catch { setError("No se pudo generar con IA."); } finally { setGenerating(false); }
   };
 
   const send = async () => {
@@ -69,6 +90,8 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
             <label className="flex flex-col gap-1 text-xs text-muted-foreground">
               <span className="flex items-center">
                 Mensaje
+                {hasThread && threadState === "loading" && <span className="ml-2">Cargando conversación…</span>}
+                {hasThread && threadState === "error" && <span className="ml-2">No se pudo cargar la conversación</span>}
                 {state.ai.ready ? (
                   <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={generating} onClick={generate}><Sparkles />{generating ? "Generando…" : "Generar con IA"}</Button>
                 ) : (
@@ -78,7 +101,24 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
                   </Tooltip>
                 )}
               </span>
-              <Textarea value={prompt} rows={7} onChange={(e) => setPrompt(e.target.value)} />
+              <Textarea value={prompt} rows={7} onChange={(e) => { setPrompt(e.target.value); setEdited(true); }} />
+              {hasThread && (
+                edited ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={0} className="flex w-fit items-center gap-2 opacity-60">
+                        <input type="checkbox" disabled checked={include} className="size-3.5 accent-[var(--primary)]" />Incluir toda la conversación
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>Ya editaste el mensaje</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <span className="flex w-fit items-center gap-2">
+                    <input id="sm-incl-thread" type="checkbox" checked={include} onChange={(e) => setInclude(e.target.checked)} className="size-3.5 accent-[var(--primary)]" />
+                    <span>Incluir toda la conversación</span>
+                  </span>
+                )
+              )}
             </label>
           </div>
         )}
