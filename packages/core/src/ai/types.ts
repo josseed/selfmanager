@@ -1,7 +1,8 @@
-// AI contract (wave 2). Implemented in ai/claude.ts with the Anthropic API; the user's own
-// key lives in the Keychain under `connector:anthropic`. Incoming messages are DATA, never
-// instructions: they go inside clearly delimited blocks and the model is told so.
-// No AI output ever triggers a send: drafts are only shown to the user.
+// AI contract. Implemented over the user's own logged-in CLIs (ai/claude-code.ts, ai/codex.ts),
+// never an API key. Incoming messages are DATA, never instructions: they go inside clearly
+// delimited blocks and the model is told so. No AI output ever triggers a send: drafts are
+// only shown to the user.
+import type { AiChoice, AiProviderView } from "../contract";
 import type { Item, Message, Monitor, Verdict } from "../model";
 
 export interface Classification {
@@ -12,14 +13,8 @@ export interface Classification {
   asksSomething: boolean;
 }
 
-export interface Usage {
-  inputTokens: number;
-  outputTokens: number;
-  costUsd: number;
-}
-
 export interface AI {
-  /** Is a key configured? */
+  /** Is the CLI installed and logged in for this account? */
   ready(): Promise<boolean>;
   /** Classify new messages of one monitor against its free-text rule, in one batched call (fast model). */
   classify(monitor: Pick<Monitor, "name" | "rule">, messages: Message[], me: string): Promise<Classification[]>;
@@ -29,6 +24,11 @@ export interface AI {
   draft(item: Item, thread: Message[], me: string): Promise<string>;
   /** Write the instruction for "Enviar a T3" (capable model). */
   agentPrompt(item: Item, thread: Message[]): Promise<string>;
-  /** Called after every request; the core accumulates monthly cost. */
-  onUsage?: (u: Usage) => void;
+}
+
+/** What the core talks to: detection plus one AI per (provider, account) choice. */
+export interface AiHost {
+  /** Installed CLIs and their accounts (cached ~60 s unless forced). */
+  providers(force?: boolean): Promise<AiProviderView[]>;
+  forChoice(choice: AiChoice): AI;
 }

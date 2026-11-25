@@ -1,4 +1,4 @@
-import { createClaudeAI } from "./ai/claude";
+import { createAiHost } from "./ai/host";
 import { createDiscordConnector } from "./connectors/discord";
 import { createGmailConnector } from "./connectors/gmail";
 import { createSlackConnector } from "./connectors/slack";
@@ -7,7 +7,6 @@ import { createSlackConnector } from "./connectors/slack";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { t3Adapter } from "./agents/t3";
-import type { AI } from "./ai/types";
 import { createApp } from "./app";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import { seedDemo } from "./demo";
@@ -31,8 +30,8 @@ const ctx: ConnectorContext = {
 };
 
 const connectors: MessageConnector[] = [createSlackConnector(ctx), createGmailConnector(ctx), createDiscordConnector(ctx)];
-// createApp chains its own onUsage on top of this one to accumulate the monthly cost.
-const ai: AI = createClaudeAI({ getKey: () => secrets.get("connector:anthropic"), fetch, onUsage: () => {} });
+// The user's own logged-in Claude Code / Codex, chosen per space; never an API key.
+const ai = createAiHost();
 
 const app = createApp({ store, token, adapter: t3Adapter, connectors, ai, secrets });
 

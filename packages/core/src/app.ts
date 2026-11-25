@@ -1,14 +1,11 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
 import type { AgentAdapter } from "./agents/types";
-import type { AI } from "./ai/types";
+import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AppState, MonitorView, SpaceView } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView } from "./contract";
 import { seedDemo } from "./demo";
-import {
-  accountCursorKeys, limitReached, MessageEngine, monitorCursorPrefix, monthCostUsd, monthLimitUsd,
-  recordUsage, usableAI,
-} from "./messages";
+import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
 import { buildQueue } from "./queue";
 import type { Store } from "./store";
@@ -55,8 +52,8 @@ export interface AppOptions {
   intervals?: { fast: number; slow: number };
   /** Message connectors (already built with their context). Default: none. */
   connectors?: MessageConnector[];
-  /** Claude. null = not available. The core wires `onUsage` to the monthly cost. */
-  ai?: AI | null;
+  /** Detection + one AI per (provider, account) over the user's own CLIs. null = no AI at all. */
+  ai?: AiHost | null;
   /** Keychain access (tests pass a fake). Default: in memory. */
   secrets?: ConnectorContext["secrets"];
   /** Minimum ms between message-engine passes of the scheduled loop. */
@@ -74,16 +71,79 @@ function memorySecrets(): ConnectorContext["secrets"] {
   };
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai = null, secrets = memorySecrets(), messageInterval }: AppOptions) {
+const AI_DEFAULT_KEY = "ai.default";
+const aiSpaceKey = (spaceId: string) => `ai.space.${spaceId}`;
+const choiceKey = (c: AiChoice) => `${c.provider}:${c.account}`;
+
+function parseChoice(raw: string | null): AiChoice | null {
+  if (!raw) return null;
+  try {
+    const v = JSON.parse(raw) as Partial<AiChoice>;
+    if ((v.provider === "claude" || v.provider === "codex") && typeof v.account === "string" && v.account) {
+      return { provider: v.provider, account: v.account };
+    }
+  } catch {
+    /* corrupt setting: same as unset */
+  }
+  return null;
+}
+
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
-  if (ai) {
-    const prev = ai.onUsage;
-    ai.onUsage = (u) => {
-      prev?.(u);
-      recordUsage(store, u);
+  /** Last AI failure per provider/account; cleared by the next success. */
+  const aiErrors = new Map<string, string>();
+  const isDemo = () => store.getSetting("demo") === "1";
+
+  const appDefault = () => parseChoice(store.getSetting(AI_DEFAULT_KEY));
+  const spaceChoice = (spaceId: string) => (spaceId ? parseChoice(store.getSetting(aiSpaceKey(spaceId))) : null);
+
+  /** Why a choice cannot be used right now, or null when installed and logged in. */
+  async function unusableReason(c: AiChoice): Promise<string | null> {
+    const p = (await host!.providers()).find((x) => x.provider === c.provider);
+    if (!p?.installed) return `${c.provider === "claude" ? "Claude Code" : "Codex"} no está instalado`;
+    const a = p.accounts.find((x) => x.account === c.account);
+    if (!a) return `No existe la carpeta ${c.account}`;
+    if (!a.loggedIn) return `Sesión no iniciada en ${c.account}`;
+    return null;
+  }
+
+  /** Records failures/successes of the choice so AppState.ai.error can show them. */
+  function tracked(c: AiChoice, inner: AI): AI {
+    const k = choiceKey(c);
+    const wrap = <A extends unknown[], R>(fn: (...a: A) => Promise<R>) => async (...a: A): Promise<R> => {
+      try {
+        const r = await fn(...a);
+        aiErrors.delete(k);
+        return r;
+      } catch (e) {
+        aiErrors.set(k, e instanceof Error ? e.message : "Error de IA");
+        throw e;
+      }
+    };
+    return {
+      ready: inner.ready.bind(inner),
+      classify: wrap(inner.classify.bind(inner)),
+      summarize: wrap(inner.summarize.bind(inner)),
+      draft: wrap(inner.draft.bind(inner)),
+      agentPrompt: wrap(inner.agentPrompt.bind(inner)),
     };
   }
-  const engine = new MessageEngine({ store, registry, ai: () => ai, interval: messageInterval });
+
+  /** The usable AI of a space: its override, else the app default; null when none/not ready/demo. Never throws. */
+  async function aiFor(spaceId: string): Promise<AI | null> {
+    if (!host || isDemo()) return null;
+    const chosen = spaceChoice(spaceId) ?? appDefault();
+    if (!chosen) return null;
+    try {
+      if (await unusableReason(chosen)) return null;
+      const inner = host.forChoice(chosen);
+      return (await inner.ready()) ? tracked(chosen, inner) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval });
   const sync = new Sync(store, adapter, intervals, engine);
   const sending = new Set<string>(); // items with a reply in flight
 
@@ -140,13 +200,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
           appConfigured: c.info.fields.some((f) => f.scope === "app") ? await hasSecret(`connector:${c.info.kind}`) : true,
         })),
       ),
-      ai: {
-        configured: await hasSecret("connector:anthropic"),
-        monthCostUsd: monthCostUsd(store),
-        monthLimitUsd: monthLimitUsd(store),
-        limitReached: limitReached(store),
-      },
+      ai: await aiView(spaceId),
     };
+  }
+
+  async function aiView(spaceId: string): Promise<AppState["ai"]> {
+    const def = appDefault();
+    const own = spaceChoice(spaceId);
+    const chosen = own ?? def;
+    // Demo mode never touches the CLIs, not even to detect them.
+    if (!host || isDemo()) return { providers: [], appDefault: def, spaceChoice: own, effective: null, ready: false, error: null };
+    const providers = await host.providers().catch(() => []);
+    const reason = chosen ? await unusableReason(chosen).catch(() => null) : null;
+    const effective = chosen && !reason ? chosen : null;
+    const error = chosen ? (aiErrors.get(choiceKey(chosen)) ?? reason) : null;
+    return { providers, appDefault: def, spaceChoice: own, effective, ready: effective !== null, error };
   }
 
   /** An item of the active space, or 404 (also when it belongs to another space). */
@@ -184,10 +252,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
     return { message: item.message, account, connector };
   }
 
-  /** The AI when usable; otherwise a 409 that says why. */
-  async function needAI(): Promise<AI> {
-    if (limitReached(store)) throw new HttpError(409, "monthly AI limit reached");
-    const u = await usableAI(store, ai);
+  /** The AI of the item's space when usable; otherwise a 409. */
+  async function needAI(spaceId: string): Promise<AI> {
+    const u = await aiFor(spaceId);
     if (!u) throw new HttpError(409, "AI is not configured");
     return u;
   }
@@ -396,22 +463,32 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
       return json(await state());
     }
 
-    if (pathname === "/ai/key") {
+    if (pathname === "/ai/choice") {
+      notDemo();
+      if (!host) throw new HttpError(409, "AI is not available");
       const b = await readBody();
-      if (b.key === undefined && b.monthLimitUsd === undefined) throw bad("nothing to change");
-      let limit: number | null | undefined;
-      if (b.monthLimitUsd !== undefined) {
-        const v = b.monthLimitUsd;
-        if (v !== null && (typeof v !== "number" || !Number.isFinite(v) || v < 0)) throw bad("invalid monthLimitUsd");
-        limit = v;
+      if (b.scope !== "app" && b.scope !== "space") throw bad("invalid scope");
+      let choice: AiChoice | null = null;
+      if (b.choice !== null) {
+        const c = b.choice;
+        if (!c || typeof c !== "object" || Array.isArray(c)) throw bad("invalid choice");
+        const { provider, account } = c as Record<string, unknown>;
+        if (provider !== "claude" && provider !== "codex") throw bad("invalid provider");
+        if (typeof account !== "string" || account.length > 1000) throw bad("invalid account");
+        // The account must be one of the config folders detected in $HOME (never an arbitrary path).
+        const known = async (force: boolean) =>
+          (await host.providers(force)).find((p) => p.provider === provider)?.accounts.some((a) => a.account === account) ?? false;
+        if (!(await known(false)) && !(await known(true))) throw bad("unknown account");
+        choice = { provider, account };
       }
-      if (b.key !== undefined) {
-        if (typeof b.key !== "string" || b.key.length > 500) throw bad("invalid key");
-        const key = b.key.trim();
-        if (key) await secrets.set("connector:anthropic", key);
-        else await secrets.remove("connector:anthropic");
+      let key = AI_DEFAULT_KEY;
+      if (b.scope === "space") {
+        const space = activeSpaceId();
+        if (!space) throw new HttpError(409, "create a space first");
+        key = aiSpaceKey(space);
       }
-      if (limit !== undefined) store.setSetting("ai.limitUsd", limit === null ? "" : String(limit));
+      if (choice) store.setSetting(key, JSON.stringify(choice));
+      else store.setSetting(key, ""); // empty = unset (deleteSettings matches by prefix)
       return json(await state());
     }
 
@@ -419,7 +496,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
       const item = activeItem(seg[1]);
       notDemo();
       const { account } = itemMessage(item);
-      const model = await needAI();
+      const model = await needAI(item.spaceId);
       const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name));
       return json(store.update("item", item.id, { draft: text }));
     }
@@ -427,7 +504,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
     if (seg[0] === "items" && seg.length === 4 && seg[2] === "agent" && seg[3] === "prompt") {
       const item = activeItem(seg[1]);
       notDemo();
-      const model = await needAI();
+      const model = await needAI(item.spaceId);
       const prompt = await connectorCall(async () => model.agentPrompt(item, await threadOf(item)));
       return json({ prompt });
     }

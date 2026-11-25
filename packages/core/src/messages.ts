@@ -1,47 +1,11 @@
 // Message engine: pulls new messages from every account of every space, turns them into
 // items ("direct" for DMs/mentions, "monitor" for watched places) and keeps cursors.
 // It only READS from connectors. Sending lives in the POST /items/:id/reply route (app.ts).
-import type { AI, Classification, Usage } from "./ai/types";
+import type { AI, Classification } from "./ai/types";
 import type { ConnectorRegistry } from "./connectors/registry";
 import type { Cursor, MessageConnector } from "./connectors/types";
 import type { Account, Item, Message, Monitor, Place, Verdict } from "./model";
 import type { Store } from "./store";
-
-// ---- AI budget (per calendar month, UTC, kept in settings) ---------------------------------
-
-const monthKey = (d = new Date()) => `ai.cost.${d.toISOString().slice(0, 7)}`;
-
-export function monthCostUsd(store: Store): number {
-  const n = Number(store.getSetting(monthKey()));
-  return Number.isFinite(n) ? n : 0;
-}
-
-export function monthLimitUsd(store: Store): number | null {
-  const raw = store.getSetting("ai.limitUsd");
-  if (raw === null || raw === "") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-
-export function limitReached(store: Store): boolean {
-  const limit = monthLimitUsd(store);
-  return limit !== null && monthCostUsd(store) >= limit;
-}
-
-export function recordUsage(store: Store, u: Usage) {
-  if (!Number.isFinite(u.costUsd) || u.costUsd <= 0) return;
-  store.setSetting(monthKey(), String(monthCostUsd(store) + u.costUsd));
-}
-
-/** The AI, only when it exists, has a key and the monthly limit has not been reached. */
-export async function usableAI(store: Store, ai: AI | null): Promise<AI | null> {
-  if (!ai || limitReached(store)) return null;
-  try {
-    return (await ai.ready()) ? ai : null;
-  } catch {
-    return null;
-  }
-}
 
 // ---- Cursors ---------------------------------------------------------------------------------
 
@@ -77,7 +41,8 @@ const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export interface EngineOptions {
   store: Store;
   registry: ConnectorRegistry;
-  ai: () => AI | null;
+  /** The usable AI of a space (its effective choice), or null when there is none. */
+  ai: (spaceId: string) => Promise<AI | null>;
   /** Minimum ms between passes when not forced. */
   interval?: number;
 }
@@ -153,7 +118,7 @@ export class MessageEngine {
     const res = await connector.directToMe(account, loadCursor(store, key));
     const msgs = this.fresh(account, res.messages);
     const me = account.me ?? account.name;
-    const ai = msgs.length ? await usableAI(store, this.o.ai()) : null;
+    const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
     let sums = new Map<string, Omit<Classification, "verdict">>();
     if (ai) {
       try {
@@ -178,7 +143,7 @@ export class MessageEngine {
     const res = await connector.fetchNew(account, places, loadCursor(store, key));
     const msgs = this.fresh(account, res.messages);
     const me = account.me ?? account.name;
-    const ai = msgs.length ? await usableAI(store, this.o.ai()) : null;
+    const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
     let cls = new Map<string, Classification>();
     if (ai) {
       try {
