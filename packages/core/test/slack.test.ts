@@ -217,6 +217,109 @@ describe("slack connector", () => {
     expect(s2.messages).toHaveLength(0);
   });
 
+  describe("directToMe resiliente", () => {
+    const convList = (n: number, extra: Record<string, unknown> = {}) => ({
+      ok: true,
+      channels: Array.from({ length: n }, (_, i) => ({ id: `D${String(i).padStart(2, "0")}`, is_im: true, ...extra })),
+    });
+    const noSearch = { "search.messages": () => ({ ok: true, messages: { matches: [] } }) };
+
+    test("un DM cerrado (channel_not_found) se salta y el resto se devuelve", async () => {
+      const s = setup({
+        "conversations.list": () => convList(3),
+        "conversations.history": (p) =>
+          p.channel === "D01" ? { ok: false, error: "channel_not_found" } : { ok: true, messages: [{ ts: ts(100), user: "UALICE", text: `hi ${p.channel}` }] },
+        ...noSearch,
+      });
+      withToken(s);
+      const r = await s.slack.directToMe(account, { value: null });
+      expect(r.messages.map((m) => m.text).sort()).toEqual(["hi D00", "hi D02"]);
+      const cur = JSON.parse(r.cursor.value!);
+      expect(cur.D01).toBeUndefined();
+      expect(cur.D00).toBeDefined();
+    });
+
+    test("ignora conversaciones cerradas (is_open=false) y sin novedades (updated viejo)", async () => {
+      const s = setup({
+        "conversations.list": () => ({
+          ok: true,
+          channels: [
+            { id: "DCLOSED", is_im: true, is_open: false },
+            { id: "DOLD", is_im: true, is_open: true, updated: (Date.now() - 3 * 86400_000) },
+            { id: "DNEW", is_im: true, is_open: true, updated: Date.now() - 1000 },
+          ],
+        }),
+        "conversations.history": () => ({ ok: true, messages: [] }),
+        ...noSearch,
+      });
+      withToken(s);
+      await s.slack.directToMe(account, { value: null });
+      expect(s.reqs.filter((x) => x.method === "conversations.history").map((x) => x.params.channel)).toEqual(["DNEW"]);
+    });
+
+    test("ratelimited a mitad del bucle devuelve parcial y la siguiente vuelta continúa", async () => {
+      let limited = true;
+      const s = setup({
+        "conversations.list": () => convList(6),
+        "conversations.history": (p) => {
+          if (p.channel === "D03" && limited) return new Response("{}", { status: 429, headers: { "retry-after": "30" } });
+          return { ok: true, messages: [{ ts: ts(100), user: "UALICE", text: p.channel }] };
+        },
+        ...noSearch,
+      });
+      withToken(s);
+      const r1 = await s.slack.directToMe(account, { value: null });
+      expect(r1.messages.map((m) => m.text).sort()).toEqual(["D00", "D01", "D02"]);
+      expect(s.reqs.filter((x) => x.method === "search.messages")).toHaveLength(1);
+      limited = false;
+      s.reqs.length = 0;
+      const r2 = await s.slack.directToMe(account, r1.cursor);
+      expect(s.reqs.filter((x) => x.method === "conversations.history")[0].params.channel).toBe("D03");
+      expect(r2.messages.map((m) => m.text).sort()).toEqual(["D03", "D04", "D05"]);
+    });
+
+    test("tope de 15 llamadas por vuelta y se visitan todos en 3 vueltas", async () => {
+      const s = setup({
+        "conversations.list": () => convList(40),
+        "conversations.history": () => ({ ok: true, messages: [] }),
+        ...noSearch,
+      });
+      withToken(s);
+      let cursor = { value: null as string | null };
+      const visited = new Set<string>();
+      for (let i = 0; i < 3; i++) {
+        s.reqs.length = 0;
+        const r = await s.slack.directToMe(account, cursor);
+        const hist = s.reqs.filter((x) => x.method === "conversations.history");
+        expect(hist.length).toBeLessThanOrEqual(15);
+        for (const h of hist) visited.add(h.params.channel);
+        cursor = r.cursor;
+      }
+      expect(visited.size).toBe(40);
+    });
+
+    test("errores de autenticación siguen fallando", async () => {
+      const s = setup({
+        "conversations.list": () => convList(2),
+        "conversations.history": () => ({ ok: false, error: "token_revoked" }),
+        ...noSearch,
+      });
+      withToken(s);
+      await expect(s.slack.directToMe(account, { value: null })).rejects.toThrow(/revocado/);
+    });
+
+    test("cursores viejos (sin _rr) siguen funcionando", async () => {
+      const s = setup({
+        "conversations.list": () => fx("ims.json"),
+        "conversations.history": () => ({ ok: true, messages: [] }),
+        ...noSearch,
+      });
+      withToken(s);
+      const r = await s.slack.directToMe(account, { value: JSON.stringify({ D1: ts(50), _mentions: ts(50) }) });
+      expect(r.messages).toEqual([]);
+    });
+  });
+
   test("thread devuelve el hilo ordenado de más viejo a más nuevo", async () => {
     const s = setup({
       "conversations.replies": () => ({

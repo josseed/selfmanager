@@ -11,6 +11,17 @@ const MAX_PER_PLACE = 50;
 const THREAD_MAX = 20;
 const MAX_PAGES = 20;
 const MENTIONS_KEY = "_mentions";
+const RR_KEY = "_rr"; // last DM conversation visited (round-robin position)
+const DM_CAP = 15; // max conversations.history calls per directToMe
+const DM_MAX_WAIT = 5; // seconds we are willing to wait on a 429 inside the DM loop
+// Auth errors (invalid_auth, not_authed, token_revoked, token_expired, account_inactive) are not skippable: they always throw.
+const SKIPPABLE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived", "missing_scope"]);
+
+class SlackApiError extends Error {
+  constructor(message: string, readonly code: string) {
+    super(message);
+  }
+}
 
 type Json = Record<string, any>;
 type Params = Record<string, string | number | boolean | undefined>;
@@ -40,9 +51,9 @@ const clean = (s: unknown) =>
 function slackError(method: string, j: Json): Error {
   const code = clean(j.error) || "unknown";
   if (code === "missing_scope") {
-    return new Error(`Falta un permiso de Slack para ${method}${j.needed ? ` (necesita ${clean(j.needed)})` : ""}. Agrégalo a la app y reinstálala.`);
+    return new SlackApiError(`Falta un permiso de Slack para ${method}${j.needed ? ` (necesita ${clean(j.needed)})` : ""}. Agrégalo a la app y reinstálala.`, code);
   }
-  return new Error(ERRORS[code] ?? `Slack devolvió un error en ${method} (${code}).`);
+  return new SlackApiError(ERRORS[code] ?? `Slack devolvió un error en ${method} (${code}).`, code);
 }
 
 const tsToIso = (ts: string) => new Date(Number(ts) * 1000).toISOString();
@@ -64,7 +75,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const auths = new Map<string, AuthInfo>();
   const names = new Map<string, string>();
 
-  async function call(token: string, method: string, params: Params = {}): Promise<Json> {
+  async function call(token: string, method: string, params: Params = {}, maxWaitSecs = 60): Promise<Json> {
     const body = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined) body.set(k, String(v));
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -80,11 +91,13 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       }
       if (r.status === 429) {
         if (attempt === 0) {
-          const secs = Math.min(Math.max(Number(r.headers.get("retry-after") ?? 1) || 0, 0), 60);
+          const asked = Math.max(Number(r.headers.get("retry-after") ?? 1) || 0, 0);
+          if (asked > maxWaitSecs && maxWaitSecs < 60) throw new SlackApiError("Slack limitó las peticiones (429).", "ratelimited");
+          const secs = Math.min(asked, maxWaitSecs);
           await sleep(secs * 1000);
           continue;
         }
-        throw new Error("Slack limitó las peticiones (429) y sigue limitando. Intenta más tarde.");
+        throw new SlackApiError("Slack limitó las peticiones (429) y sigue limitando. Intenta más tarde.", "ratelimited");
       }
       let j: Json;
       try {
@@ -164,9 +177,9 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   }
 
   /** History of one conversation since a ts (null → last 24h), oldest first, humans only. */
-  async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined) {
+  async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined, maxWaitSecs = 60) {
     const oldest = since ?? fmtTs(Date.now() / 1000 - DAY);
-    const j = await call(token, "conversations.history", { channel, oldest, limit: MAX_PER_PLACE });
+    const j = await call(token, "conversations.history", { channel, oldest, limit: MAX_PER_PLACE }, maxWaitSecs);
     const raw: Json[] = (j.messages ?? []).filter((m: Json) => Number(m.ts) > Number(oldest));
     const latest = raw.reduce<string | undefined>((a, m) => (!a || Number(m.ts) > Number(a) ? m.ts : a), undefined);
     const kept = raw.filter((m) => isHuman(m, account.me)).sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -252,12 +265,38 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const next = { ...cur };
       const seen = new Map<string, Message>();
 
-      const convs = await paged(token, "conversations.list", { types: "im,mpim", exclude_archived: true }, "channels");
-      for (const c of convs) {
-        if (!c.id || c.is_user_deleted) continue;
-        const r = await historySince(account, token, info, c.id, cur[c.id]);
-        for (const m of r.messages) seen.set(m.id, m);
-        if (r.latest) next[c.id] = r.latest;
+      const codeOf = (e: unknown) => (e instanceof SlackApiError ? e.code : "");
+      let convs: Json[] = [];
+      try {
+        convs = await paged(token, "conversations.list", { types: "im,mpim", exclude_archived: true }, "channels");
+      } catch (e) {
+        if (!SKIPPABLE_CODES.has(codeOf(e)) && codeOf(e) !== "ratelimited") throw e;
+      }
+
+      // Conversations that can have news, most recent first. Fields (all optional in Slack's payload):
+      // is_open (closed → skip), updated (ms), latest.ts, priority.
+      const dayAgo = Date.now() / 1000 - DAY;
+      const recency = (c: Json) => Math.max(Number(c.updated) / 1000 || 0, Number(c.latest?.ts) || 0);
+      const cands = convs
+        .filter((c) => c.id && !c.is_user_deleted && c.is_open !== false && !c.is_archived)
+        .filter((c) => {
+          const rec = recency(c);
+          return !rec || rec > Number(cur[c.id] ?? dayAgo);
+        })
+        .sort((a, b) => recency(b) - recency(a) || (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.id).localeCompare(String(b.id)));
+      const start = cands.findIndex((c) => c.id === cur[RR_KEY]) + 1; // not found → 0
+      const order = [...cands.slice(start), ...cands.slice(0, start)].slice(0, DM_CAP);
+      for (const c of order) {
+        try {
+          const r = await historySince(account, token, info, c.id, cur[c.id], DM_MAX_WAIT);
+          for (const m of r.messages) seen.set(m.id, m);
+          if (r.latest) next[c.id] = r.latest;
+        } catch (e) {
+          const code = codeOf(e);
+          if (code === "ratelimited") break; // keep what we have; resume at this conversation next time
+          if (!SKIPPABLE_CODES.has(code)) throw e; // auth and unknown errors fail the call
+        }
+        next[RR_KEY] = c.id;
       }
 
       const mentionsFrom = cur[MENTIONS_KEY] ?? fmtTs(Date.now() / 1000 - DAY);
