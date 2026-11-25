@@ -3,7 +3,7 @@
 // core calls after an explicit click. Incoming text is data. Tokens and bodies are never logged
 // nor included in thrown errors.
 import type { Account, Message, Place } from "../model";
-import { BoundedMap, resolveSlackText } from "./slack-text";
+import { BoundedMap, resolveSlackText, toSlackMentions, type KnownUser } from "./slack-text";
 import type { ConnectorContext, Cursor, MessageConnector } from "./types";
 
 const API = "https://slack.com/api/";
@@ -77,6 +77,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const names = new BoundedMap<string>();
   const wheres = new BoundedMap<string>(); // `${account}:${channel}` → "#canal" | "DM" | "grupo"
   const chanNames = new BoundedMap<string>();
+  const roster = new Map<string, Map<string, string[]>>(); // account → user id → names seen in users.info
 
   async function call(token: string, method: string, params: Params = {}, maxWaitSecs = 60): Promise<Json> {
     const body = new URLSearchParams();
@@ -152,6 +153,10 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const j = await call(token, "users.info", { user: id });
       const p = j.user ?? {};
       name = p.profile?.display_name || p.real_name || p.name || id;
+      const all = [p.profile?.display_name, p.real_name, p.profile?.real_name, p.name].filter((x): x is string => !!x);
+      let r = roster.get(account.id);
+      if (!r) roster.set(account.id, (r = new Map()));
+      if (all.length && (r.size < 2000 || r.has(id))) r.set(id, [...new Set(all)]);
     } catch {
       /* keep the id as name */
     }
@@ -224,6 +229,23 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     place.id.startsWith(account.id + ":") ? place.id.slice(account.id.length + 1) : place.id;
 
   const byTime = (a: Message, b: Message) => Date.parse(a.at) - Date.parse(b.at);
+
+  /** Users the reply may mention: the account's cache plus authors/mentions of the thread (one conversations.replies call). */
+  async function knownUsers(account: Account, token: string, channel: string, threadTs: string): Promise<KnownUser[]> {
+    try {
+      const j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200 });
+      const ids = new Set<string>();
+      for (const m of (j.messages ?? []) as Json[]) {
+        if (m.user) ids.add(String(m.user));
+        for (const x of String(m.text ?? "").matchAll(/<@([UW][A-Z0-9]+)/g)) ids.add(x[1]);
+      }
+      const have = roster.get(account.id);
+      for (const id of [...ids].filter((id) => !have?.has(id)).slice(0, 20)) await authorName(account, token, id);
+    } catch {
+      /* no thread data: fall back to the cache */
+    }
+    return [...(roster.get(account.id) ?? [])].map(([id, names]) => ({ id, names }));
+  }
 
   return {
     info: {
@@ -396,11 +418,10 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     async sendReply(account, inReplyTo, text) {
       const token = await tokenFor(account);
       const i = inReplyTo.threadKey.indexOf(":");
-      await call(token, "chat.postMessage", {
-        channel: inReplyTo.threadKey.slice(0, i),
-        thread_ts: inReplyTo.threadKey.slice(i + 1),
-        text,
-      });
+      const channel = inReplyTo.threadKey.slice(0, i);
+      const threadTs = inReplyTo.threadKey.slice(i + 1);
+      const known = text.includes("@") ? await knownUsers(account, token, channel, threadTs) : [];
+      await call(token, "chat.postMessage", { channel, thread_ts: threadTs, text: toSlackMentions(text, known) });
     },
   };
 }

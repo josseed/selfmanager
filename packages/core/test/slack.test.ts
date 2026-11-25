@@ -365,6 +365,21 @@ describe("slack connector", () => {
     expect(post[0].params).toEqual({ channel: "C1", thread_ts: "1700000001.000000", text: "listo" });
   });
 
+  test("sendReply convierte @Nombre en mención real, en el hilo correcto", async () => {
+    const s = setup({
+      "conversations.replies": () => ({ ok: true, messages: [{ ts: "1700000001.000000", user: "UAT", text: "hola" }] }),
+      "users.info": (p) => ({ ok: true, user: { id: p.user, real_name: "Atenea Gómez", profile: { display_name: "Atenea" } } }),
+      "chat.postMessage": () => ({ ok: true, ts: "1.1" }),
+    });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000003.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+    await s.slack.sendReply!(account, msg, "@atenea investiga a&b @Fulano");
+    const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+    expect(post).toHaveLength(1);
+    expect(post[0].params).toEqual({ channel: "C1", thread_ts: "1700000001.000000", text: "<@UAT> investiga a&amp;b @Fulano" });
+    expect(s.reqs.filter((r) => r.method === "conversations.replies")).toHaveLength(1);
+  });
+
   test("429: espera Retry-After una vez y reintenta", async () => {
     const s = setup({
       "users.conversations": (_p, n) =>
