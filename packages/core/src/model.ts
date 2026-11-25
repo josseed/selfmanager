@@ -17,6 +17,10 @@ export interface Account {
   spaceId: Id;
   kind: string; // "slack" | "discord" | "google" | community connectors
   name: string; // workspace, server or email address
+  /** How the user appears there (Slack user id, email, bot name), used to detect "me". */
+  me?: string;
+  /** Last sync error shown in Ajustes; null when fine. */
+  error?: string | null;
 }
 
 /** Something inside an account that can be watched: channel, inbox, label, filter. */
@@ -70,6 +74,10 @@ export interface Item {
   snoozedUntil: string | null;
   draft: string | null;
   agentRun: AgentRun | null; // when sent to an agent (T3)
+  /** The message this item came from (direct/monitor items): used for thread context, drafts and replies. */
+  message?: Message | null;
+  /** Set once a reply was sent from the app (by the user's click). */
+  repliedAt?: string | null;
 }
 
 export interface AgentRun {

@@ -95,6 +95,8 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
       accounts,
       agents: { projects, sessions, unassigned: all.filter((p) => p.spaceId === null), error: sync.error },
       tools: { t3: sync.detection },
+      connectors: [], // wave 2: filled by the connector registry
+      ai: { configured: false, monthCostUsd: 0, monthLimitUsd: null },
     };
   }
 

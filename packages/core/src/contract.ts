@@ -4,6 +4,7 @@
 // never returns items, sessions or projects that belong to another space.
 import type { Account, AgentProject, AgentSession, Item, Monitor } from "./model";
 import type { Detection } from "./agents/types";
+import type { ConnectorInfo } from "./connectors/types";
 import type { QueueEntry } from "./queue";
 
 export interface SpaceView {
@@ -39,6 +40,10 @@ export interface AppState {
     error: string | null;
   };
   tools: { t3: Detection };
+  /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
+  connectors: (ConnectorInfo & { appConfigured: boolean })[];
+  /** Wave 2: Claude. Never includes the key itself. */
+  ai: { configured: boolean; monthCostUsd: number; monthLimitUsd: number | null };
 }
 
 // ---- Requests --------------------------------------------------------------------------
@@ -79,3 +84,45 @@ export interface SendToAgentReq { projectId: string; prompt: string; title?: str
 
 /** POST /items/:id/agent/reply — follow up in the same thread (answer a question). Returns the Item. */
 export interface AgentReplyReq { text: string }
+
+// ---- Wave 2: accounts, monitors, AI, replies ---------------------------------------------
+
+/**
+ * POST /accounts — connect an account in the active space. `fields` carries the ConnectField
+ * values (tokens or the Google OAuth client); they go to the Keychain, never to SQLite.
+ * Token kinds return AppState once validated; oauth kinds open the browser and return AppState
+ * when the user approves (the request stays open up to ~5 min).
+ */
+export interface ConnectAccountReq { kind: string; fields: Record<string, string> }
+
+/** POST /accounts/:id/remove — disconnect (deletes its places, monitors keep other sources). */
+export type RemoveAccountReq = Record<string, never>;
+
+/** GET /accounts/:id/places — live list from the connector, for the monitor source picker. Returns Place[]. */
+
+/**
+ * POST /monitors — create in the active space. `places` are picked from GET /accounts/:id/places
+ * (the core saves those Place records). POST /monitors/:id — update. POST /monitors/:id/remove.
+ */
+export interface MonitorReq {
+  name: string;
+  rule: string;
+  places: { id: string; accountId: string; name: string; kind: string }[];
+  notify: boolean;
+}
+
+/** POST /ai/key — save the Claude API key in the Keychain ({key: ""} removes it). Also the optional monthly limit. */
+export interface AiKeyReq { key?: string; monthLimitUsd?: number | null }
+
+/** POST /items/:id/draft/generate — ask Claude for a draft; returns the Item with `draft` set. */
+export type GenerateDraftReq = Record<string, never>;
+
+/**
+ * POST /items/:id/reply — THE ONLY route that sends a message to Slack/Discord/Gmail.
+ * Called only from the user's explicit "Enviar" click. Sends `text` in the original thread,
+ * sets repliedAt and marks the item done. Returns the Item.
+ */
+export interface ReplyReq { text: string }
+
+/** POST /items/:id/agent/prompt — Claude writes the "Enviar a T3" instruction; returns { prompt }. */
+export type AgentPromptReq = Record<string, never>;
