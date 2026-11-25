@@ -108,7 +108,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai = n
         sources: m.placeIds.flatMap((id) => {
           const p = places.find((x) => x.id === id);
           const a = p && accounts.find((x) => x.id === p.accountId);
-          return p && a ? [{ placeId: p.id, name: p.name, accountKind: a.kind, accountName: a.name }] : [];
+          return p && a ? [{ placeId: p.id, name: p.name, placeKind: p.kind, accountId: a.id, accountKind: a.kind, accountName: a.name }] : [];
         }),
         counts: {
           work: mine.filter((i) => i.verdict === "work").length,

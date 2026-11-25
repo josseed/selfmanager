@@ -261,7 +261,13 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       }
 
       const mentionsFrom = cur[MENTIONS_KEY] ?? fmtTs(Date.now() / 1000 - DAY);
-      const s = await call(token, "search.messages", { query: `<@${account.me}>`, sort: "timestamp", sort_dir: "desc", count: MAX_PER_PLACE });
+      // Without search:read the DMs still work: skip mentions instead of failing the whole call.
+      let s: Json = {};
+      try {
+        s = await call(token, "search.messages", { query: `<@${account.me}>`, sort: "timestamp", sort_dir: "desc", count: MAX_PER_PLACE });
+      } catch (e) {
+        if (!String((e as Error).message).startsWith("Falta un permiso")) throw e;
+      }
       let latestMention: string | undefined;
       for (const m of (s.messages?.matches ?? []) as Json[]) {
         const channel = m.channel?.id;

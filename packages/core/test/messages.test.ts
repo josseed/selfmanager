@@ -188,7 +188,7 @@ describe("monitors", () => {
     await mkSpace("A");
     const { acc, monitor } = await setupMonitor();
     expect(monitor).toMatchObject({ name: "Infra", rule: "mis cosas", notify: false });
-    expect(monitor.sources).toEqual([{ placeId: `${acc.id}:C1`, name: "#infra", accountKind: "fake", accountName: "ws-t1" }]);
+    expect(monitor.sources).toEqual([{ placeId: `${acc.id}:C1`, name: "#infra", placeKind: "channel", accountId: acc.id, accountKind: "fake", accountName: "ws-t1" }]);
 
     const bad = (b: unknown) => call("POST", "/monitors", b);
     const p = { id: `${acc.id}:C2`, accountId: acc.id, name: "#random", kind: "channel" };

@@ -168,6 +168,17 @@ describe("slack connector", () => {
     });
   });
 
+  test("directToMe sin search:read devuelve igual los DMs", async () => {
+    const s = setup({
+      "conversations.list": () => fx("ims.json"),
+      "conversations.history": (p) => ({ ok: true, messages: p.channel === "D1" ? [{ ts: ts(500), user: "UALICE", text: "dm" }] : [] }),
+      "search.messages": () => ({ ok: false, error: "missing_scope", needed: "search:read" }),
+    });
+    withToken(s);
+    const r = await s.slack.directToMe(account, { value: null });
+    expect(r.messages.map((m) => m.text)).toEqual(["dm"]);
+  });
+
   test("directToMe junta DMs/MPIMs y menciones sin duplicar", async () => {
     const tDm = ts(500), tMention = ts(400), tDup = ts(300), tOwn = ts(200);
     const s = setup({

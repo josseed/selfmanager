@@ -1,3 +1,7 @@
+import { createClaudeAI } from "./ai/claude";
+import { createDiscordConnector } from "./connectors/discord";
+import { createGmailConnector } from "./connectors/gmail";
+import { createSlackConnector } from "./connectors/slack";
 // Self Manager core: a local HTTP API on 127.0.0.1 used by the desktop UI.
 // Started by the Tauri shell as a sidecar. Prints "SM_READY <port> <token>" when ready.
 import { homedir } from "node:os";
@@ -26,12 +30,9 @@ const ctx: ConnectorContext = {
   },
 };
 
-// TODO(integración, olas 2/3): wire the real factories here, passing `ctx`:
-//   const connectors = [createSlackConnector(ctx), createGmailConnector(ctx), createDiscordConnector(ctx)];
-//   const ai = createClaudeAI({ getKey: () => secrets.get("connector:anthropic"), fetch, onUsage: () => {} });
-// (createApp chains its own onUsage on top of the AI's to accumulate the monthly cost.)
-const connectors: MessageConnector[] = [];
-const ai: AI | null = null;
+const connectors: MessageConnector[] = [createSlackConnector(ctx), createGmailConnector(ctx), createDiscordConnector(ctx)];
+// createApp chains its own onUsage on top of this one to accumulate the monthly cost.
+const ai: AI = createClaudeAI({ getKey: () => secrets.get("connector:anthropic"), fetch, onUsage: () => {} });
 
 const app = createApp({ store, token, adapter: t3Adapter, connectors, ai, secrets });
 

@@ -21,8 +21,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
   const [notify, setNotify] = useState(monitor?.notify ?? true);
   const [sources, setSources] = useState<Source[]>(() =>
     (monitor?.sources ?? []).map((s) => {
-      const acc = state.accounts.find((a) => a.kind === s.accountKind && a.name === s.accountName);
-      return { id: s.placeId, accountId: acc?.id ?? s.placeId.split(":")[0]!, name: s.name, kind: "channel", accountKind: s.accountKind, accountName: s.accountName };
+      return { id: s.placeId, accountId: s.accountId, name: s.name, kind: s.placeKind, accountKind: s.accountKind, accountName: s.accountName };
     }),
   );
   const [loaded, setLoaded] = useState<Record<string, Place[] | "loading" | "error">>({});
