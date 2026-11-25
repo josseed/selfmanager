@@ -28,6 +28,12 @@
   --urgent: #c2570c;
   --success: #1a7f4b;
   --info: #4b57c4;
+  --link: #1264a3;
+  --mention: #1264a3;
+  --mention-bg: rgba(18, 100, 163, 0.1);
+  --broadcast: #8a5a00;
+  --broadcast-bg: rgba(242, 199, 68, 0.3);
+  --inline-code: #c01343;
   --radius: 0.5rem;
   color-scheme: light;
 }
@@ -55,6 +61,12 @@
   --urgent: #f2994a;
   --success: #4cb782;
   --info: #8e98f0;
+  --link: #5eb5f7;
+  --mention: #7fc0f5;
+  --mention-bg: rgba(29, 155, 209, 0.2);
+  --broadcast: #f2c744;
+  --broadcast-bg: rgba(242, 199, 68, 0.16);
+  --inline-code: #f08a9f;
   color-scheme: dark;
 }
 
@@ -82,6 +94,12 @@
   --color-urgent: var(--urgent);
   --color-success: var(--success);
   --color-info: var(--info);
+  --color-link: var(--link);
+  --color-mention: var(--mention);
+  --color-mention-bg: var(--mention-bg);
+  --color-broadcast: var(--broadcast);
+  --color-broadcast-bg: var(--broadcast-bg);
+  --color-inline-code: var(--inline-code);
   --radius-sm: 4px;
   --radius-md: 6px;
   --radius-lg: 8px;
