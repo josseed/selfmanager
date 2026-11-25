@@ -148,3 +148,38 @@ describe("slack text, authors and where", () => {
     expect(out[19].id.endsWith("1700000039.000000")).toBe(true);
   });
 });
+
+import { toSlackMentions } from "../src/connectors/slack-text";
+
+describe("toSlackMentions", () => {
+  const users = [
+    { id: "U1", names: ["Atenea"] },
+    { id: "U2", names: ["José Pérez", "jose"] },
+    { id: "U3", names: ["Ana"] },
+    { id: "U4", names: ["Ana María"] },
+  ];
+  const f = (t: string) => toSlackMentions(t, users);
+  test("simple", () => expect(f("@Atenea investiga")).toBe("<@U1> investiga"));
+  test("multi-word", () => expect(f("hola @José Pérez, mira")).toBe("hola <@U2>, mira"));
+  test("accents", () => expect(f("@jose y @Jose Perez")).toBe("<@U2> y <@U2>"));
+  test("case-insensitive", () => expect(f("@ATENEA")).toBe("<@U1>"));
+  test("longest wins", () => {
+    expect(f("@Ana María ok")).toBe("<@U4> ok");
+    expect(f("@Ana ok")).toBe("<@U3> ok");
+    expect(f("@Anabel")).toBe("@Anabel");
+  });
+  test("unknown stays plain", () => expect(f("@Nadie hola")).toBe("@Nadie hola"));
+  test("email is not a mention", () => expect(f("a@Atenea.com")).toBe("a@Atenea.com"));
+  test("@here only when typed", () => {
+    expect(f("@here ojo")).toBe("<!here> ojo");
+    expect(f("@channel y @everyone")).toBe("<!channel> y <!everyone>");
+    expect(f("here channel")).toBe("here channel");
+  });
+  test("escapes entities but not tokens", () => expect(f("a & b <c> @Atenea")).toBe("a &amp; b &lt;c&gt; <@U1>"));
+  test("code spans are not converted (only escaped)", () => {
+    expect(f("`@Atenea <x>` @Atenea")).toBe("`@Atenea &lt;x&gt;` <@U1>");
+    expect(f("```\n@Atenea\n```")).toBe("```\n@Atenea\n```");
+  });
+  test("ambiguous names are not converted", () =>
+    expect(toSlackMentions("@Sam", [{ id: "U1", names: ["Sam"] }, { id: "U2", names: ["Sam"] }])).toBe("@Sam"));
+});
