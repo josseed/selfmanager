@@ -13,6 +13,8 @@ import { Tag, type Tone } from "@/components/Tag";
 import { StatusIcon } from "@/components/StatusIcon";
 import { SendToT3 } from "@/components/SendToT3";
 import { Input } from "@/components/ui/field";
+import { MessageText } from "@/components/MessageText";
+import { Conversation } from "@/components/Conversation";
 import { openExternal } from "@/lib/open";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -70,6 +72,7 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
                       <span className="w-3 text-[11px] text-muted-foreground tabular-nums">{n}</span>
                       <span className="w-[132px] shrink-0 truncate text-xs text-muted-foreground">{q.item.source}</span>
                       <span className="min-w-0 flex-1 truncate">
+                        {q.item.message?.author && <span className="mr-1 text-muted-foreground">{q.item.message.author} ·</span>}
                         <span className="font-medium">{q.item.title}</span>
                         {q.item.excerpt && <span className="ml-2 text-muted-foreground">{q.item.excerpt}</span>}
                       </span>
@@ -195,7 +198,8 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
     <article className="overflow-hidden rounded-lg border bg-card">
       <div className="flex flex-col gap-3 p-5">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          <span className="font-medium text-foreground">{item.source}</span>
+          {message?.author && <span className="font-medium text-foreground">{message.author}</span>}
+          <span className={message?.author ? undefined : "font-medium text-foreground"}>{message?.author ? `· ${item.source}` : item.source}</span>
           <span>· {ago(item.waitingSince)}</span>
           {message && original && (
             <button type="button" onClick={() => void openExternal(original)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir original<ExternalLink className="size-3" /></button>
@@ -205,7 +209,8 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         <div className="flex flex-wrap gap-1.5">
           {reasons.map((r) => <Tag key={r.label} tone={toneOf(r.tone)}>{r.label}</Tag>)}
         </div>
-        {item.excerpt && <p className="whitespace-pre-wrap text-foreground/85">{item.excerpt}</p>}
+        {item.excerpt && <MessageText text={item.excerpt} className="text-foreground/85" />}
+        {message && <Conversation itemId={item.id} />}
         {run && <T3Block item={item} run={run} refresh={refresh} />}
 
         {(message || item.draft !== null) && (
