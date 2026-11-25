@@ -9,13 +9,13 @@ import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiKeyReq, ConnectAccountReq,
+  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
   Item, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiKeyReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo,
+  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo,
 };
 
 type Endpoint = { url: string; token: string };
@@ -62,7 +62,7 @@ export const api = {
   createMonitor: (body: MonitorReq) => post<AppState>("/monitors", body),
   updateMonitor: (id: string, body: MonitorReq) => post<AppState>(`/monitors/${enc(id)}`, body),
   removeMonitor: (id: string) => post<AppState>(`/monitors/${enc(id)}/remove`, {}),
-  setAiKey: (body: AiKeyReq) => post<AppState>("/ai/key", body),
+  setAiChoice: (scope: AiChoiceReq["scope"], choice: AiChoice | null) => post<AppState>("/ai/choice", { scope, choice } satisfies AiChoiceReq),
   generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
   /** The only call that sends a message. Only from an explicit "Enviar" click. */
   reply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/reply`, { text }),

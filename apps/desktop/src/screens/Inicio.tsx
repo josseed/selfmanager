@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { api, type AppState } from "../api";
+import { api, type AiChoice, type AppState } from "../api";
 import { Button } from "@/components/ui/button";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
+import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { T3Status } from "@/components/T3Status";
 import { cn } from "@/lib/utils";
 
@@ -9,6 +10,7 @@ import { cn } from "@/lib/utils";
 export function Inicio({ state, onState }: { state: AppState; onState: (s: AppState) => void }) {
   const [draft, setDraft] = useState<SpaceDraft>({ name: "", letter: "", color: SPACE_COLORS[0]! });
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [aiPick, setAiPick] = useState<AiChoice | null>(state.ai.appDefault);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const { t3 } = state.tools;
@@ -24,6 +26,8 @@ export function Inicio({ state, onState }: { state: AppState; onState: (s: AppSt
   const create = () => run(async () => {
     let s = await api.createSpace({ name: draft.name.trim(), letter: draft.letter, color: draft.color });
     for (const id of picked) s = await api.assignProject(id, true);
+    const cur = state.ai.appDefault;
+    if (aiPick && (aiPick.provider !== cur?.provider || aiPick.account !== cur?.account)) s = await api.setAiChoice("app", aiPick);
     return s;
   });
 
@@ -62,6 +66,17 @@ export function Inicio({ state, onState }: { state: AppState; onState: (s: AppSt
           </div>
           <p className="text-xs text-muted-foreground">Es opcional: puedes cambiarlo después en Ajustes.</p>
         </section>
+
+        {state.ai.providers.some((p) => p.installed) && (
+          <section className="flex flex-col gap-2">
+            <h2 className="text-[13px] font-medium">IA <span className="font-normal text-muted-foreground">· opcional</span></h2>
+            <div className="flex flex-col gap-2 rounded-lg border bg-card p-3">
+              <AiSelect label="IA por defecto en la app" ai={state.ai} value={aiPick} onChange={setAiPick} />
+              <AiLoginHint ai={state.ai} />
+            </div>
+            <p className="text-xs text-muted-foreground">Usa tu Claude Code o Codex ya instalado. Puedes saltarte este paso y elegirla después en Ajustes.</p>
+          </section>
+        )}
 
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <div className="flex items-center gap-3">

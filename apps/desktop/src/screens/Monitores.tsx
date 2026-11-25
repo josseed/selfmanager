@@ -31,7 +31,7 @@ export function Monitores({ state, onState }: { state: AppState; onState: (s: Ap
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 py-5">
           <p className="max-w-[640px] text-muted-foreground">
-            Cada monitor vigila un tema en una o varias fuentes. Claude lee cada mensaje nuevo y te dice si genera trabajo para ti. No responde nada.
+            Cada monitor vigila un tema en una o varias fuentes. La IA lee cada mensaje nuevo y te dice si genera trabajo para ti. No responde nada.
           </p>
 
           {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
