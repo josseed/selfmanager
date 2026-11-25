@@ -22,6 +22,16 @@ Site: selfmanager.dev (coming soon).
 
 Phase 0: demo mode only. The app runs on fake data; real connectors come in later phases. See [docs/PLAN.md](docs/PLAN.md) for the product, architecture and roadmap (the plan is currently written in Spanish).
 
+## Instalar
+
+Apple Silicon (macOS 12+). Descarga el `.dmg` firmado y notarizado desde [Releases](https://github.com/josseed/selfmanager/releases), o con Homebrew una vez publicado el tap:
+
+```sh
+brew install --cask self-manager
+```
+
+Cómo se publican las versiones: [docs/RELEASE.md](docs/RELEASE.md).
+
 ## Requirements
 
 - macOS
