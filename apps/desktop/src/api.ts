@@ -9,7 +9,7 @@ import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq,
+  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
@@ -54,6 +54,8 @@ export const api = {
   itemAction: (id: string, body: ItemActionReq) => post<Item>(`/items/${enc(id)}`, body),
   sendToAgent: (id: string, body: SendToAgentReq) => post<Item>(`/items/${enc(id)}/agent`, body),
   agentReply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/agent/reply`, { text } satisfies AgentReplyReq),
+  ackNotices: (ids: string[]) => post<AppState>("/notices/ack", { ids } satisfies AckNoticesReq),
+  setSettings: (body: SettingsReq) => post<AppState>("/settings", body),
   // Wave 2
   /** Token kinds return when validated; oauth kinds stay open until the user approves in the browser (minutes). */
   connectAccount: (body: ConnectAccountReq) => post<AppState>("/accounts", body),

@@ -2,6 +2,7 @@ import { detectT3 } from "./agents/t3";
 import type { AgentAdapter, Detection } from "./agents/types";
 import type { MessageEngine } from "./messages";
 import type { AgentProject, AgentSession, Item } from "./model";
+import type { Notices } from "./notices";
 import type { Store } from "./store";
 
 const ENDED = new Set(["done", "waiting", "failed"]);
@@ -24,6 +25,7 @@ export class Sync {
     readonly adapter: AgentAdapter,
     private opts = { fast: 5_000, slow: 30_000 },
     private engine: MessageEngine | null = null,
+    private notices: Notices | null = null,
   ) {}
 
   start() {
@@ -130,12 +132,16 @@ export class Sync {
           this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
         } else if (ENDED.has(r.status)) {
           const done = item.state === "done"; // the user already dismissed it: leave it closed
-          this.store.update("item", item.id, {
+          const next = this.store.update("item", item.id, {
             agentRun: { ...run, status: r.status, reply: r.lastReply, url: r.url },
             state: done ? "done" : "open",
             snoozedUntil: done ? item.snoozedUntil : null,
             waitingSince: new Date().toISOString(),
           });
+          if (next && !done) {
+            const what = { done: "Terminó", waiting: "Te pregunta", failed: "Falló" }[r.status as "done" | "waiting" | "failed"];
+            this.notices?.add(next, `run-${r.status}-${next.waitingSince}`, `T3 · ${run.projectName}`, `${what}: ${item.title}`);
+          }
         }
       } catch (e) {
         this.fail(e);
@@ -154,9 +160,13 @@ export class Sync {
         if (s.status === "waiting") {
           if (mine) {
             // Closed by us earlier and waiting again: bring it back. A dismissed item (still "waiting") stays done.
-            if (mine.state === "done" && mine.agentRun?.status !== "waiting") this.reopen(mine, s);
+            if (mine.state === "done" && mine.agentRun?.status !== "waiting") {
+              const back = this.reopen(mine, s);
+              if (back) this.notices?.add(back, `wait-${back.waitingSince}`, back.source, `Te pregunta: ${back.title}`);
+            }
           } else if (!items.some((i) => i.agentRun?.sessionId === s.id)) {
-            store.put("item", this.newItem(id, p, s));
+            const made = store.put("item", this.newItem(id, p, s));
+            this.notices?.add(made, `wait-${made.waitingSince}`, made.source, `Te pregunta: ${made.title}`);
           }
         } else if (mine && mine.state !== "done" && mine.agentRun?.status === "waiting") {
           store.update("item", id, { state: "done", agentRun: { ...mine.agentRun, status: s.status } });
@@ -166,7 +176,7 @@ export class Sync {
   }
 
   private reopen(item: Item, s: AgentSession) {
-    this.store.update("item", item.id, {
+    return this.store.update("item", item.id, {
       state: "open",
       snoozedUntil: null,
       excerpt: s.lastMessage,

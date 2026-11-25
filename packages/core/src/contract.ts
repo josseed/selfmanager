@@ -40,6 +40,12 @@ export interface AppState {
     error: string | null;
   };
   tools: { t3: Detection };
+  /** Native notifications to show now: active space only, not yet acked. Short bodies (<=140 chars). */
+  notices: { id: string; itemId: string; title: string; body: string }[];
+  /** Dock badge: open items of the active space that ask something, are "work" or are T3 waiting. */
+  badge: number;
+  /** App-wide settings. */
+  settings: { notifications: boolean };
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
   connectors: (ConnectorInfo & { appConfigured: boolean })[];
   /**
@@ -155,3 +161,9 @@ export interface ReplyReq { text: string }
 
 /** POST /items/:id/agent/prompt — Claude writes the "Enviar a T3" instruction; returns { prompt }. */
 export type AgentPromptReq = Record<string, never>;
+
+/** POST /notices/ack — mark notices as delivered (the UI showed them). Returns AppState. */
+export interface AckNoticesReq { ids: string[] }
+
+/** POST /settings — change app settings (currently only "Avisos"). Returns AppState. */
+export interface SettingsReq { notifications?: boolean }

@@ -5,6 +5,7 @@ import type { AI, Classification } from "./ai/types";
 import type { ConnectorRegistry } from "./connectors/registry";
 import type { Cursor, MessageConnector } from "./connectors/types";
 import type { Account, Item, Message, Monitor, Place, Verdict } from "./model";
+import type { Notices } from "./notices";
 import type { Store } from "./store";
 
 // ---- Cursors ---------------------------------------------------------------------------------
@@ -45,6 +46,8 @@ export interface EngineOptions {
   ai: (spaceId: string) => Promise<AI | null>;
   /** Minimum ms between passes when not forced. */
   interval?: number;
+  /** Where to record notices for new items that should interrupt the user. */
+  notices?: Notices;
 }
 
 export class MessageEngine {
@@ -129,10 +132,11 @@ export class MessageEngine {
     }
     for (const m of msgs) {
       const s = sums.get(m.id);
-      store.put("item", this.item(connector, account, m, {
+      const it = store.put("item", this.item(connector, account, m, {
         origin: "direct", title: s?.title || firstLine(m.text), asksSomething: s?.asksSomething ?? false,
         verdict: null, monitorId: null, state: "open",
       }));
+      if (it.asksSomething) this.o.notices?.add(it, "new", it.source, it.title);
     }
     saveCursor(store, key, res.cursor);
   }
@@ -155,12 +159,13 @@ export class MessageEngine {
     for (const m of msgs) {
       const c = cls.get(m.id);
       const verdict: Verdict = c?.verdict ?? "doubt";
-      store.put("item", this.item(connector, account, m, {
+      const it = store.put("item", this.item(connector, account, m, {
         origin: "monitor", title: c?.title || firstLine(m.text), asksSomething: c?.asksSomething ?? false,
         verdict, monitorId: mon.id,
         // "info" and "resolved" stay visible in the monitor but never clutter Ahora.
         state: verdict === "info" || verdict === "resolved" ? "done" : "open",
       }));
+      if (verdict === "work" && mon.notify) this.o.notices?.add(it, "new", `${mon.name} · ${it.source}`, it.title);
     }
     saveCursor(store, key, res.cursor);
   }
