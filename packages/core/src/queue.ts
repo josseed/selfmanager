@@ -49,3 +49,25 @@ function time(iso: string): number {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? 0 : t;
 }
+
+/** Postponed items still asleep (snoozedUntil in the future or none), soonest first, no date last. */
+export function buildSnoozed(items: Item[], now = new Date()): Item[] {
+  const until = (i: Item) => (i.snoozedUntil ? Date.parse(i.snoozedUntil) : Infinity);
+  return items
+    .filter((i) => i.state === "snoozed" && (!i.snoozedUntil || Date.parse(i.snoozedUntil) > now.getTime()))
+    .sort((a, b) => {
+      const x = until(a), y = until(b);
+      return x === y ? a.id.localeCompare(b.id) : x < y ? -1 : 1;
+    });
+}
+
+/** Done items, most recently closed first (closedAt, else waitingSince), at most `limit`. */
+export function buildResolved(items: Item[], limit = 50): Item[] {
+  const at = (i: Item) => time(i.closedAt ?? i.waitingSince);
+  return items
+    .filter((i) => i.state === "done")
+    // Monitor messages the AI auto-classified as info/resolved were never "done" by the user.
+    .filter((i) => !(i.origin === "monitor" && (i.verdict === "info" || i.verdict === "resolved") && !i.closedAt))
+    .sort((a, b) => at(b) - at(a) || a.id.localeCompare(b.id))
+    .slice(0, limit);
+}

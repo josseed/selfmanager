@@ -27,6 +27,10 @@ export interface AppState {
   spaces: SpaceView[];
   activeSpaceId: string;
   queue: QueueEntry[];
+  /** Active space, postponed items still hidden, soonest wake-up first (no date last). */
+  snoozed: Item[];
+  /** Active space, done items, most recently closed first (max 50). */
+  resolved: Item[];
   monitors: MonitorView[];
   accounts: Account[];
   agents: {

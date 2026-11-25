@@ -8,7 +8,11 @@ export function tomorrowAt9(): string {
 }
 
 /** Everything the Ahora screen, the keyboard shortcuts and the palette share about the queue. */
+export type AhoraTab = "pendientes" | "pospuestas" | "resueltas";
+
 export interface QueueCtl {
+  tab: AhoraTab;
+  setTab: (t: AhoraTab) => void;
   hero: QueueEntry | undefined;
   rest: { q: QueueEntry; n: number }[];
   cursorId: string | null;

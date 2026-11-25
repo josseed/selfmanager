@@ -8,7 +8,7 @@ import { Inicio } from "./screens/Inicio";
 import { Sidebar } from "@/components/Sidebar";
 import { CommandPalette } from "@/components/CommandPalette";
 import { VIEWS, type View } from "@/views";
-import type { QueueCtl } from "@/lib/queue";
+import type { AhoraTab, QueueCtl } from "@/lib/queue";
 import { notify, setBadge } from "@/lib/native";
 
 function initialView(): View {
@@ -85,8 +85,9 @@ export function App() {
     try { await api.itemAction(id, body); } finally { void refresh(); }
   }, [refresh]);
 
+  const [tab, setTab] = useState<AhoraTab>("pendientes");
   const ctl: QueueCtl = {
-    hero, rest, cursorId, snoozeOpen, setSnoozeOpen,
+    tab, setTab, hero, rest, cursorId, snoozeOpen, setSnoozeOpen,
     select: (id) => { setSelected(id); setCursorId(null); },
     done: () => { if (heroId) void act(heroId, { action: "done" }); },
     snooze: (until) => { if (heroId) void act(heroId, { action: "snooze", until }); },
@@ -105,7 +106,7 @@ export function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((o) => !o); return; }
       if (e.metaKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(VIEWS[Number(e.key) - 1]!.id); return; }
       const { ctl: c, view: v } = latest.current;
-      if (v !== "ahora" || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (v !== "ahora" || c.tab !== "pendientes" || isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (document.querySelector('[role="dialog"],[role="menu"]')) return;
       const k = e.key.toLowerCase();
       const ids = c.rest.map(({ q }) => q.item.id);

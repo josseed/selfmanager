@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Clock, ExternalLink, Sparkles, TriangleAlert } from "lucide-react";
-import { api, type AppState, type QueueEntry } from "../api";
+import { api, type AppState, type Item, type QueueEntry } from "../api";
 import { ago } from "../util";
-import { tomorrowAt9, type QueueCtl } from "@/lib/queue";
+import { tomorrowAt9, type AhoraTab, type QueueCtl } from "@/lib/queue";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -20,11 +20,29 @@ import { openExternal } from "@/lib/open";
 export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl; refresh: () => void }) {
   const { queue } = state;
   const { hero, rest } = ctl;
+  const tabs = <Tabs tab={ctl.tab} setTab={ctl.setTab} counts={{ pendientes: queue.length, pospuestas: state.snoozed.length, resueltas: state.resolved.length }} />;
+
+  if (ctl.tab === "pospuestas") {
+    return (
+      <>
+        <PageHeader title="Ahora">{tabs}</PageHeader>
+        <ClosedList items={state.snoozed} kind="snoozed" empty="Nada pospuesto" refresh={refresh} />
+      </>
+    );
+  }
+  if (ctl.tab === "resueltas") {
+    return (
+      <>
+        <PageHeader title="Ahora">{tabs}</PageHeader>
+        <ClosedList items={state.resolved} kind="resolved" empty="Nada resuelto todavía" refresh={refresh} />
+      </>
+    );
+  }
 
   if (!hero) {
     return (
       <>
-        <PageHeader title="Ahora" />
+        <PageHeader title="Ahora">{tabs}</PageHeader>
         <div className="flex flex-1 flex-col items-center justify-center gap-1 text-center">
           <div className="mb-2 flex size-9 items-center justify-center rounded-full bg-success/12 text-success"><Check className="size-4" /></div>
           <h2 className="text-[15px] font-medium">Estás al día</h2>
@@ -40,6 +58,7 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
   return (
     <>
       <PageHeader title="Ahora" meta={<>{pos + 1} de {queue.length} · {urgent} {urgent === 1 ? "urgente" : "urgentes"}</>}>
+        {tabs}
         <span className="hidden items-center gap-3 text-[11px] text-muted-foreground lg:flex">
           <span className="flex items-center gap-1"><Kbd>J</Kbd><Kbd>K</Kbd> mover</span>
           <span className="flex items-center gap-1"><Kbd>↵</Kbd> abrir</span>
@@ -84,6 +103,89 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
         </div>
       </div>
     </>
+  );
+}
+
+const TABS: { id: AhoraTab; label: string }[] = [
+  { id: "pendientes", label: "Pendientes" },
+  { id: "pospuestas", label: "Pospuestas" },
+  { id: "resueltas", label: "Resueltas" },
+];
+
+function Tabs({ tab, setTab, counts }: { tab: AhoraTab; setTab: (t: AhoraTab) => void; counts: Record<AhoraTab, number> }) {
+  return (
+    <div role="tablist" aria-label="Ahora" className="flex items-center gap-0.5 rounded-md border bg-card p-0.5">
+      {TABS.map((t) => (
+        <button
+          key={t.id}
+          type="button"
+          role="tab"
+          aria-selected={tab === t.id}
+          onClick={() => setTab(t.id)}
+          className={cn(
+            "rounded px-2 py-0.5 text-xs transition-colors",
+            tab === t.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          {t.label} <span className="ml-0.5 tabular-nums">{counts[t.id]}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const untilLabel = (iso: string | null) =>
+  iso
+    ? "hasta " + new Date(iso).toLocaleString("es", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "sin fecha";
+
+function ClosedList({ items, kind, empty, refresh }: { items: Item[]; kind: "snoozed" | "resolved"; empty: string; refresh: () => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const reopen = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    try { await api.itemAction(id, { action: "reopen" }); refresh(); } catch { setError("No se pudo completar la acción."); } finally { setBusy(null); }
+  };
+  if (items.length === 0) {
+    return <div className="flex flex-1 items-center justify-center text-muted-foreground">{empty}</div>;
+  }
+  return (
+    <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="mx-auto flex max-w-[860px] flex-col gap-2 px-6 py-5">
+        {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+        <div className="overflow-hidden rounded-lg border bg-card">
+          {items.map((item) => {
+            const open = item.url && item.url.startsWith("https://") ? item.url : null;
+            return (
+              <div key={item.id} className="flex h-9 items-center gap-3 border-b px-3 last:border-b-0 hover:bg-accent">
+                <button
+                  type="button"
+                  disabled={!open}
+                  title={open ? "Abrir original" : undefined}
+                  onClick={() => open && void openExternal(open)}
+                  className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default"
+                >
+                  <span className="w-[132px] shrink-0 truncate text-xs text-muted-foreground">{item.source}</span>
+                  <span className="min-w-0 flex-1 truncate">
+                    {item.message?.author && <span className="mr-1 text-muted-foreground">{item.message.author} ·</span>}
+                    <span className="font-medium">{item.title}</span>
+                    {item.excerpt && <span className="ml-2 text-muted-foreground">{toPlainText(item.excerpt)}</span>}
+                  </span>
+                </button>
+                {kind === "resolved" && item.repliedAt && <Tag tone="ok">Respondida</Tag>}
+                <span className="shrink-0 text-xs text-muted-foreground">
+                  {kind === "snoozed" ? untilLabel(item.snoozedUntil) : `resuelta ${ago(item.closedAt ?? item.waitingSince)}`}
+                </span>
+                <Button type="button" variant="outline" size="xs" disabled={busy === item.id} onClick={() => void reopen(item.id)}>
+                  {kind === "snoozed" ? "Reactivar" : "Reabrir"}
+                </Button>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
   );
 }
 

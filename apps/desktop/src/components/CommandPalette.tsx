@@ -29,7 +29,7 @@ export function CommandPalette({ open, setOpen, state, ctl, setView, onSwitchSpa
       <CommandInput placeholder="Escribe un comando o busca…" />
       <CommandList className="max-h-[400px]">
         <CommandEmpty>Sin resultados.</CommandEmpty>
-        {ctl.hero && (
+        {ctl.hero && ctl.tab === "pendientes" && (
           <CommandGroup heading="Elemento actual">
             <CommandItem onSelect={run(ctl.done)} keywords={["hecho", "completar", "listo"]}>
               <Check className="text-success!" /> Hecho <CommandShortcut><Kbd>D</Kbd></CommandShortcut>
