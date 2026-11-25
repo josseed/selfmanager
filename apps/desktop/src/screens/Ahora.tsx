@@ -13,7 +13,7 @@ import { Tag, type Tone } from "@/components/Tag";
 import { StatusIcon } from "@/components/StatusIcon";
 import { SendToT3 } from "@/components/SendToT3";
 import { Input } from "@/components/ui/field";
-import { MessageText } from "@/components/MessageText";
+import { MessageText, toPlainText } from "@/components/MessageText";
 import { Conversation } from "@/components/Conversation";
 import { openExternal } from "@/lib/open";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
@@ -74,7 +74,7 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
                       <span className="min-w-0 flex-1 truncate">
                         {q.item.message?.author && <span className="mr-1 text-muted-foreground">{q.item.message.author} ·</span>}
                         <span className="font-medium">{q.item.title}</span>
-                        {q.item.excerpt && <span className="ml-2 text-muted-foreground">{q.item.excerpt}</span>}
+                        {q.item.excerpt && <span className="ml-2 text-muted-foreground">{toPlainText(q.item.excerpt)}</span>}
                       </span>
                       {r && <Tag tone={r.tone === "ok" ? "ok" : r.tone === "urgent" ? "urgent" : "muted"}>{r.label}</Tag>}
                     </button>
