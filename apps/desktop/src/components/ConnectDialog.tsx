@@ -60,16 +60,21 @@ function SlackGuide() {
         <span className="ml-1.5">Ya viene con los permisos necesarios.</span>
       </li>
       <li>
-        <button type="button" className="text-foreground hover:underline" onClick={() => setOpen((o) => !o)}>{open ? "Ocultar manifiesto" : "Ver manifiesto"}</button>
+        <button type="button" className="text-foreground hover:underline" onClick={() => setOpen(true)}>Ver manifiesto</button>
         {" "}por si Slack te lo pide.
-        {open && (
-          <div className="mt-1.5 rounded-md border bg-muted/40">
-            <div className="flex justify-end border-b px-1.5 py-1">
-              <Button type="button" variant="ghost" size="xs" onClick={() => void copy()}>{copied ? "Copiado" : "Copiar"}</Button>
-            </div>
-            <pre className="max-h-48 overflow-auto p-2 font-mono text-[11px] leading-snug text-foreground">{MANIFEST_PRETTY}</pre>
-          </div>
-        )}
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogContent className="sm:max-w-[560px]">
+            <DialogHeader>
+              <DialogTitle>Manifiesto de Slack</DialogTitle>
+              <DialogDescription>Pégalo en api.slack.com/apps → Create New App → From a manifest.</DialogDescription>
+            </DialogHeader>
+            <pre className="max-h-[50vh] overflow-auto rounded-md border bg-muted/40 p-3 font-mono text-[11px] leading-snug text-foreground">{MANIFEST_PRETTY}</pre>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setOpen(false)}>Cerrar</Button>
+              <Button type="button" onClick={() => void copy()}>{copied ? "Copiado" : "Copiar"}</Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
       </li>
       <li>Instala la app en tu workspace.</li>
       <li>Copia el User OAuth Token (<span className="font-mono">xoxp-…</span>) en OAuth &amp; Permissions y pégalo aquí.</li>
