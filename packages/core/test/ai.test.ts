@@ -115,6 +115,37 @@ describe("Codex backend", () => {
     expect(s.timeoutMs).toBe(60_000);
   });
 
+  test("argv disables every tool path, web search and MCP", async () => {
+    const f = fakeRunner(() => ok({ files: { "out.txt": "hola" } }));
+    await createAI(createCodexBackend({ account: "/h/.codex", runner: f.runner, binary: () => "/b/codex", home: HOME })).draft(item, [], "yo");
+    const a = f.calls[0].argv;
+    const disabled = a.flatMap((x, i) => (x === "--disable" ? [a[i + 1]] : []));
+    for (const feat of ["code_mode_host", "shell_tool", "unified_exec", "apps", "plugins", "hooks", "multi_agent"]) expect(disabled).toContain(feat);
+    expect(a).toContain('web_search="disabled"');
+    expect(a).toContain("include_apply_patch_tool=false");
+    expect(a).toContain("mcp_servers={}");
+    expect(a).not.toContain("danger-full-access");
+    expect(a).not.toContain("--dangerously-bypass-approvals-and-sandbox");
+  });
+
+  test("output guard rejects leaked secrets and file dumps", async () => {
+    const bad = [
+      "-----BEGIN OPENSSH PRIVATE KEY-----\nabc",
+      "token xoxb-1234567890-abcdef",
+      "key sk-abcdefghijklmnopqrstuvwxyz123",
+      "ghp_abcdefghijklmnopqrstuvwxyz012345",
+      "aB3+/xYz9Qw7Lm2Kp5".repeat(15),
+      "root:x:0:0:root:/root:/bin/bash",
+      "Host github\n  IdentityFile ~/.ssh/id_ed25519",
+    ];
+    for (const text of bad) {
+      const ai = createAI(createCodexBackend({ account: "/h/.codex", runner: fakeRunner(() => ok({ files: { "out.txt": text } })).runner, binary: () => "/b/codex", home: HOME }));
+      await expect(ai.draft(item, [], "yo")).rejects.toThrow("La IA devolvió contenido sospechoso; revisa el mensaje original");
+    }
+    const fine = createAI(createCodexBackend({ account: "/h/.codex", runner: fakeRunner(() => ok({ files: { "out.txt": "Hola, gracias: te respondo mañana." } })).runner, binary: () => "/b/codex", home: HOME }));
+    expect(await fine.draft(item, [], "yo")).toBe("Hola, gracias: te respondo mañana.");
+  });
+
   test("drafts: no schema, plain text, optional model per tier", async () => {
     const f = fakeRunner(() => ok({ files: { "out.txt": "Listo.\n" } }));
     const ai = createAI(createCodexBackend({ account: "/h/.codex", runner: f.runner, binary: () => "/b/codex", home: HOME, models: { smart: "gpt-x" } }));

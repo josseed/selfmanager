@@ -20,6 +20,26 @@ export { AIError };
 
 export type Tier = "fast" | "smart";
 
+export const SUSPICIOUS_OUTPUT = "La IA devolvió contenido sospechoso; revisa el mensaje original";
+
+const LEAK_PATTERNS: RegExp[] = [
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----/,
+  /\bxox[abprs]-[A-Za-z0-9-]{8,}/,
+  /\bsk-[A-Za-z0-9_-]{20,}/,
+  /\bgh[pousr]_[A-Za-z0-9]{20,}/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /^[a-z_][a-z0-9_-]*:[x*!]?:\d+:\d+:[^:\n]*:[^:\n]*:\/\S*$/im, // /etc/passwd line
+  /^\s*(?:IdentityFile|HostName|ProxyJump|UserKnownHostsFile)\s+\S/im, // ssh config
+];
+
+/** True when model output looks like a leaked secret or a file dump (defense in depth if the model got file access). */
+export function looksLeaked(text: string): boolean {
+  if (LEAK_PATTERNS.some((re) => re.test(text))) return true;
+  // Long base64 blob; a run of few distinct characters ("yyyy…") is just padding, not data.
+  return (text.match(/[A-Za-z0-9+/]{200,}={0,2}/g) ?? []).some((b) => new Set(b).size >= 16);
+}
+
 export interface BackendRequest {
   /** fast = classify/summarize, smart = draft/agent prompt. */
   tier: Tier;
@@ -65,7 +85,15 @@ function unfence(text: string): string {
 
 type Parsed = { verdict?: Verdict; title: string; asksSomething: boolean };
 
-export function createAI(backend: Backend): AI {
+export function createAI(rawBackend: Backend): AI {
+  const backend: Backend = {
+    ready: () => rawBackend.ready(),
+    async run(req) {
+      const text = await rawBackend.run(req);
+      if (looksLeaked(text)) throw new AIError(SUSPICIOUS_OUTPUT);
+      return text;
+    },
+  };
   function parseResults(text: string): unknown[] {
     try {
       const j = JSON.parse(unfence(text)) as { results?: unknown };

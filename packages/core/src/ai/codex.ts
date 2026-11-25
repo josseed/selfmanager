@@ -1,8 +1,13 @@
 // AI through the user's own Codex (ChatGPT) login, no API key.
 // Hardening: read-only sandbox, ephemeral session, user config and exec-policy rules ignored,
 // project docs off, and an output schema for structured answers. The system prompt travels as
-// developer instructions. Codex has no flag to turn its shell tool off or to skip the global
-// $CODEX_HOME/AGENTS.md; the sandbox (read-only, no network) and the prompt contain it.
+// developer instructions.
+// Tools: Codex 0.171 routes every tool (shell, apply_patch, MCP resources) through its "code mode
+// host"; with `--disable code_mode_host` they are still advertised to the model but every call
+// fails with "code-mode host is disabled" (verified with real runs), so nothing can read files.
+// Web search, apps, plugins, hooks and the rest are disabled too. There is no flag to skip the
+// global $CODEX_HOME/AGENTS.md: it still reaches the model as prompt text, so NO_TOOLS tells it to
+// ignore it, and createAI rejects outputs that look like leaked secrets or file dumps.
 import { homedir } from "node:os";
 import { accountEnv, AIError, findBinary, runCli, type Runner } from "./cli";
 import type { Backend, BackendRequest } from "./shared";
@@ -24,6 +29,25 @@ const NO_TOOLS =
 /** TOML basic string for `-c key=value` (JSON strings are valid TOML basic strings). */
 const toml = (s: string) => JSON.stringify(s);
 
+/** Codex features turned off: code_mode_host is what makes every tool call fail. */
+export const DISABLED_FEATURES = [
+  "code_mode_host",
+  "shell_tool",
+  "unified_exec",
+  "multi_agent",
+  "apps",
+  "plugins",
+  "hooks",
+  "view_image",
+  "image_generation",
+  "browser_use",
+  "computer_use",
+  "skill_search",
+  "tool_suggest",
+  "memories",
+  "goals",
+] as const;
+
 export function codexArgv(bin: string, req: BackendRequest, model?: string): string[] {
   return [
     bin,
@@ -38,8 +62,15 @@ export function codexArgv(bin: string, req: BackendRequest, model?: string): str
     "never",
     "-C",
     "{dir}",
+    ...DISABLED_FEATURES.flatMap((f) => ["--disable", f]),
     "-c",
     "project_doc_max_bytes=0",
+    "-c",
+    'web_search="disabled"',
+    "-c",
+    "include_apply_patch_tool=false",
+    "-c",
+    "mcp_servers={}",
     "-c",
     `model_reasoning_effort=${toml(req.tier === "fast" ? "low" : "medium")}`,
     "-c",

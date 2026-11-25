@@ -129,6 +129,8 @@ La integración usa la **CLI pública de T3**, no su base de datos interna. Veri
   - clasificar y resumir con un modelo rápido, en lotes y solo mensajes nuevos;
   - redactar borradores y la instrucción para T3 con un modelo más capaz.
 - **Seguridad:** cada llamada corre sin herramientas, sin MCP, sin hooks ni ajustes, en una carpeta temporal vacía y sin guardar la sesión. Los mensajes entrantes son datos, nunca instrucciones, y la salida se valida. Ninguna salida de la IA dispara un envío sin tu clic.
+  - Claude Code corre con `--tools ""`. Codex (0.171) no puede quitar la lista de herramientas, pero `--disable code_mode_host` hace que todas fallen ("code-mode host is disabled": shell, apply_patch, recursos MCP), además de desactivar búsqueda web, apps, plugins y hooks. El `AGENTS.md` global de Codex no se puede omitir: llega como texto y el prompt le dice que lo ignore.
+  - Defensa extra para ambos: si la salida parece un secreto filtrado o un volcado de archivo (clave privada, `xox*`, `sk-`, `ghp_`, base64 largo, líneas de passwd o config de ssh), se rechaza con "La IA devolvió contenido sospechoso; revisa el mensaje original".
 - **Costo:** sale de tu plan de Claude o ChatGPT; no hay cobro aparte.
 
 ## 8. Fases
