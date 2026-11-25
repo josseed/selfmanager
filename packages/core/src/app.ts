@@ -1,8 +1,15 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
 import type { AgentAdapter } from "./agents/types";
+import type { AI } from "./ai/types";
+import { ConnectorRegistry } from "./connectors/registry";
+import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import type { AppState, MonitorView, SpaceView } from "./contract";
 import { seedDemo } from "./demo";
-import type { Item } from "./model";
+import {
+  accountCursorKeys, limitReached, MessageEngine, monitorCursorPrefix, monthCostUsd, monthLimitUsd,
+  recordUsage, usableAI,
+} from "./messages";
+import type { Account, Item, Message, Monitor, Place } from "./model";
 import { buildQueue } from "./queue";
 import type { Store } from "./store";
 import { Sync } from "./sync";
@@ -46,10 +53,41 @@ export interface AppOptions {
   adapter: AgentAdapter;
   /** Poll intervals of the sync loop (ms). Tests pass small values. */
   intervals?: { fast: number; slow: number };
+  /** Message connectors (already built with their context). Default: none. */
+  connectors?: MessageConnector[];
+  /** Claude. null = not available. The core wires `onUsage` to the monthly cost. */
+  ai?: AI | null;
+  /** Keychain access (tests pass a fake). Default: in memory. */
+  secrets?: ConnectorContext["secrets"];
+  /** Minimum ms between message-engine passes of the scheduled loop. */
+  messageInterval?: number;
 }
 
-export function createApp({ store, token, adapter, intervals }: AppOptions) {
-  const sync = new Sync(store, adapter, intervals);
+const PLACE_KINDS = new Set<string>(["channel", "inbox", "label", "filter", "dm"]);
+
+function memorySecrets(): ConnectorContext["secrets"] {
+  const m = new Map<string, string>();
+  return {
+    get: async (k) => m.get(k) ?? null,
+    set: async (k, v) => void m.set(k, v),
+    remove: async (k) => void m.delete(k),
+  };
+}
+
+export function createApp({ store, token, adapter, intervals, connectors, ai = null, secrets = memorySecrets(), messageInterval }: AppOptions) {
+  const registry = new ConnectorRegistry(connectors);
+  if (ai) {
+    const prev = ai.onUsage;
+    ai.onUsage = (u) => {
+      prev?.(u);
+      recordUsage(store, u);
+    };
+  }
+  const engine = new MessageEngine({ store, registry, ai: () => ai, interval: messageInterval });
+  const sync = new Sync(store, adapter, intervals, engine);
+  const sending = new Set<string>(); // items with a reply in flight
+
+  const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
 
   function activeSpaceId(): string {
     const saved = store.getSetting("activeSpace");
@@ -57,7 +95,7 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
   }
 
   /** Everything the UI needs, scoped to the active space only. */
-  function state(): AppState {
+  async function state(): Promise<AppState> {
     const spaceId = activeSpaceId();
     const spaces = store.list("space").sort((a, b) => a.order - b.order);
     const items = spaceId ? store.list("item", spaceId) : [];
@@ -95,8 +133,19 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
       accounts,
       agents: { projects, sessions, unassigned: all.filter((p) => p.spaceId === null), error: sync.error },
       tools: { t3: sync.detection },
-      connectors: [], // wave 2: filled by the connector registry
-      ai: { configured: false, monthCostUsd: 0, monthLimitUsd: null },
+      connectors: await Promise.all(
+        registry.list().map(async (c) => ({
+          ...c.info,
+          // Only connectors with app-scope fields need an installation-wide secret.
+          appConfigured: c.info.fields.some((f) => f.scope === "app") ? await hasSecret(`connector:${c.info.kind}`) : true,
+        })),
+      ),
+      ai: {
+        configured: await hasSecret("connector:anthropic"),
+        monthCostUsd: monthCostUsd(store),
+        monthLimitUsd: monthLimitUsd(store),
+        limitReached: limitReached(store),
+      },
     };
   }
 
@@ -105,6 +154,73 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
     const item = store.get("item", id);
     if (!item || item.spaceId !== activeSpaceId()) throw notFound();
     return item;
+  }
+
+  /** An account of the active space with its connector, or 404. */
+  function activeAccount(id: string): { account: Account; connector: MessageConnector } {
+    const account = store.get("account", id);
+    if (!account || account.spaceId !== activeSpaceId()) throw notFound();
+    const connector = registry.get(account.kind);
+    if (!connector) throw new HttpError(409, "connector not available");
+    return { account, connector };
+  }
+
+  function notDemo() {
+    if (store.getSetting("demo") === "1") throw new HttpError(409, "not available in demo mode");
+  }
+
+  async function connectorCall<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      throw new HttpError(502, e instanceof Error ? e.message : "connector error");
+    }
+  }
+
+  /** The message of an item plus its account and connector (both in the active space), or an error. */
+  function itemMessage(item: Item): { message: Message; account: Account; connector: MessageConnector } {
+    if (!item.message) throw bad("item has no message");
+    const { account, connector } = activeAccount(item.message.accountId);
+    return { message: item.message, account, connector };
+  }
+
+  /** The AI when usable; otherwise a 409 that says why. */
+  async function needAI(): Promise<AI> {
+    if (limitReached(store)) throw new HttpError(409, "monthly AI limit reached");
+    const u = await usableAI(store, ai);
+    if (!u) throw new HttpError(409, "AI is not configured");
+    return u;
+  }
+
+  async function threadOf(item: Item): Promise<Message[]> {
+    if (!item.message) return [];
+    const { account, connector } = itemMessage(item);
+    try {
+      const t = await connector.thread(account, item.message);
+      return t.length ? t : [item.message];
+    } catch {
+      return [item.message]; // context is best effort
+    }
+  }
+
+  /** Validates the places of a monitor body: they must belong to accounts of the active space. */
+  function monitorPlaces(b: Body, space: string): Place[] {
+    const raw = b.places;
+    if (!Array.isArray(raw) || raw.length > 200) throw bad("invalid places");
+    return raw.map((p): Place => {
+      if (!p || typeof p !== "object") throw bad("invalid places");
+      const o = p as Body;
+      const id = str(o, "id", 300)!;
+      const accountId = str(o, "accountId", 200)!;
+      const name = str(o, "name", 200)!;
+      const kind = o.kind;
+      if (typeof kind !== "string" || !PLACE_KINDS.has(kind)) throw bad("invalid place kind");
+      const acc = store.get("account", accountId);
+      if (!acc || acc.spaceId !== space) throw notFound();
+      const known = store.get("place", id);
+      if (known && known.accountId !== accountId) throw bad("invalid place id");
+      return { id, accountId, name, kind: kind as Place["kind"] };
+    });
   }
 
   async function agentCall<T>(fn: () => Promise<T>): Promise<T> {
@@ -118,7 +234,13 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
   async function route(req: Request, url: URL): Promise<Response> {
     const { pathname } = url;
     const post = req.method === "POST";
-    if (req.method === "GET" && pathname === "/state") return json(state());
+    if (req.method === "GET" && pathname === "/state") return json(await state());
+    const seg = pathname.split("/").filter(Boolean).map(decodeURIComponent);
+
+    if (req.method === "GET" && seg[0] === "accounts" && seg[2] === "places" && seg.length === 3) {
+      const { account, connector } = activeAccount(seg[1]);
+      return json(await connectorCall(() => connector.listPlaces(account)));
+    }
     if (!post) throw notFound();
 
     const readBody = async (): Promise<Body> => {
@@ -126,13 +248,12 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
       if (!b || typeof b !== "object" || Array.isArray(b)) throw bad("invalid body");
       return b as Body;
     };
-    const seg = pathname.split("/").filter(Boolean).map(decodeURIComponent);
 
     if (pathname === "/space") {
       const id = str(await readBody(), "id", 200)!;
       if (!store.get("space", id)) throw notFound();
       store.setSetting("activeSpace", id);
-      return json(state());
+      return json(await state());
     }
 
     if (pathname === "/spaces") {
@@ -141,7 +262,7 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
       const order = Math.max(-1, ...store.list("space").map((s) => s.order)) + 1;
       store.put("space", { id, name: name!, letter: letter!, color: color!, order });
       store.setSetting("activeSpace", id);
-      return json(state());
+      return json(await state());
     }
 
     if (seg[0] === "spaces" && seg.length === 2) {
@@ -153,18 +274,18 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
         ...(letter !== undefined && { letter }),
         ...(color !== undefined && { color }),
       });
-      return json(state());
+      return json(await state());
     }
 
     if (pathname === "/demo") {
-      if (state().needsSetup) seedDemo(store);
+      if ((await state()).needsSetup) seedDemo(store);
       else throw new HttpError(409, "demo is only available on first run");
-      return json(state());
+      return json(await state());
     }
 
     if (pathname === "/agents/refresh") {
       await sync.tick();
-      return json(state());
+      return json(await state());
     }
 
     if (seg[0] === "agents" && seg[1] === "projects" && seg.length === 3) {
@@ -177,7 +298,156 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
       if (b.assign) store.update("agentProject", p.id, { spaceId: space });
       else if (p.spaceId === space) store.update("agentProject", p.id, { spaceId: null });
       else throw notFound();
-      return json(state());
+      return json(await state());
+    }
+
+    if (pathname === "/accounts") {
+      notDemo();
+      const b = await readBody();
+      const kind = str(b, "kind", 60)!;
+      const connector = registry.get(kind);
+      if (!connector) throw notFound();
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const rawFields = b.fields ?? {};
+      if (typeof rawFields !== "object" || rawFields === null || Array.isArray(rawFields)) throw bad("invalid fields");
+      const fields: Record<string, string> = {};
+      const known = new Map(connector.info.fields.map((f) => [f.key, f]));
+      for (const [k, v] of Object.entries(rawFields)) {
+        if (!known.has(k) || typeof v !== "string" || v.length > 20_000) throw bad(`invalid field ${k}`);
+        fields[k] = v;
+      }
+      for (const f of connector.info.fields) if (f.scope === "account" && !fields[f.key]?.trim()) throw bad(`missing ${f.key}`);
+      const id = `acc-${crypto.randomUUID().slice(0, 8)}`;
+      const made = await connectorCall(() => connector.connect(id, space, fields));
+      // The core owns identity and scope; the connector only fills the rest.
+      store.put("account", { ...made, id, spaceId: space, kind, error: null });
+      sync.tick().catch(() => {}); // pull its first messages without blocking the response
+      return json(await state());
+    }
+
+    if (seg[0] === "accounts" && seg[2] === "remove" && seg.length === 3) {
+      const account = store.get("account", seg[1]);
+      if (!account || account.spaceId !== activeSpaceId()) throw notFound();
+      const connector = registry.get(account.kind);
+      if (connector && store.getSetting("demo") !== "1") {
+        try {
+          await connector.disconnect(account);
+        } catch (e) {
+          // Don't trap the user with a broken account: forget it locally anyway.
+          console.error(`[accounts] disconnect failed: ${e instanceof Error ? e.message : e}`);
+        }
+      }
+      const placeIds = new Set(store.list("place").filter((p) => p.accountId === account.id).map((p) => p.id));
+      placeIds.forEach((id) => store.delete("place", id));
+      for (const m of store.list("monitor", account.spaceId)) {
+        if (m.placeIds.some((id) => placeIds.has(id))) {
+          store.update("monitor", m.id, { placeIds: m.placeIds.filter((id) => !placeIds.has(id)) });
+        }
+        store.deleteSettings(`cursor.monitor.${m.id}.${account.id}`);
+      }
+      accountCursorKeys(account.id).forEach((k) => store.deleteSettings(k));
+      store.delete("account", account.id);
+      return json(await state());
+    }
+
+    if (pathname === "/monitors") {
+      const b = await readBody();
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const name = str(b, "name", 100)!.trim();
+      const rule = str(b, "rule", 20_000)!;
+      if (typeof b.notify !== "boolean") throw bad("invalid notify");
+      const places = monitorPlaces(b, space);
+      places.forEach((p) => store.put("place", p));
+      const mon: Monitor = { id: `mon-${crypto.randomUUID().slice(0, 8)}`, spaceId: space, name, rule, placeIds: places.map((p) => p.id), notify: b.notify };
+      store.put("monitor", mon);
+      return json(await state());
+    }
+
+    if (seg[0] === "monitors" && (seg.length === 2 || (seg.length === 3 && seg[2] === "remove"))) {
+      const mon = store.get("monitor", seg[1]);
+      if (!mon || mon.spaceId !== activeSpaceId()) throw notFound();
+      if (seg.length === 3) {
+        store.deleteSettings(monitorCursorPrefix(mon.id));
+        // Its messages stay readable but leave Ahora.
+        for (const i of store.list("item", mon.spaceId)) {
+          if (i.monitorId === mon.id && i.state !== "done") store.update("item", i.id, { state: "done" });
+        }
+        store.delete("monitor", mon.id);
+        return json(await state());
+      }
+      const b = await readBody();
+      const patch: Partial<Monitor> = {};
+      if (b.name !== undefined) patch.name = str(b, "name", 100)!.trim();
+      if (b.rule !== undefined) patch.rule = str(b, "rule", 20_000)!;
+      if (b.notify !== undefined) {
+        if (typeof b.notify !== "boolean") throw bad("invalid notify");
+        patch.notify = b.notify;
+      }
+      if (b.places !== undefined) {
+        const places = monitorPlaces(b, mon.spaceId);
+        places.forEach((p) => store.put("place", p));
+        patch.placeIds = places.map((p) => p.id);
+        // New sources: start over (dedupe by message id protects against repeats).
+        if (patch.placeIds.join("\n") !== mon.placeIds.join("\n")) store.deleteSettings(monitorCursorPrefix(mon.id));
+      }
+      store.update("monitor", mon.id, patch);
+      return json(await state());
+    }
+
+    if (pathname === "/ai/key") {
+      const b = await readBody();
+      if (b.key === undefined && b.monthLimitUsd === undefined) throw bad("nothing to change");
+      let limit: number | null | undefined;
+      if (b.monthLimitUsd !== undefined) {
+        const v = b.monthLimitUsd;
+        if (v !== null && (typeof v !== "number" || !Number.isFinite(v) || v < 0)) throw bad("invalid monthLimitUsd");
+        limit = v;
+      }
+      if (b.key !== undefined) {
+        if (typeof b.key !== "string" || b.key.length > 500) throw bad("invalid key");
+        const key = b.key.trim();
+        if (key) await secrets.set("connector:anthropic", key);
+        else await secrets.remove("connector:anthropic");
+      }
+      if (limit !== undefined) store.setSetting("ai.limitUsd", limit === null ? "" : String(limit));
+      return json(await state());
+    }
+
+    if (seg[0] === "items" && seg.length === 4 && seg[2] === "draft" && seg[3] === "generate") {
+      const item = activeItem(seg[1]);
+      notDemo();
+      const { account } = itemMessage(item);
+      const model = await needAI();
+      const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name));
+      return json(store.update("item", item.id, { draft: text }));
+    }
+
+    if (seg[0] === "items" && seg.length === 4 && seg[2] === "agent" && seg[3] === "prompt") {
+      const item = activeItem(seg[1]);
+      notDemo();
+      const model = await needAI();
+      const prompt = await connectorCall(async () => model.agentPrompt(item, await threadOf(item)));
+      return json({ prompt });
+    }
+
+    // THE ONLY place that calls connector.sendReply. Reached only from the user's "Enviar" click.
+    if (seg[0] === "items" && seg.length === 3 && seg[2] === "reply") {
+      const item = activeItem(seg[1]);
+      notDemo();
+      const text = str(await readBody(), "text", 20_000)!;
+      const { message, account, connector } = itemMessage(item);
+      if (!connector.sendReply) throw bad("connector cannot send replies");
+      if (item.repliedAt || sending.has(item.id)) throw new HttpError(409, "already replied");
+      sending.add(item.id);
+      try {
+        // Never retried automatically: if this fails the user decides whether to click again.
+        await connectorCall(() => connector.sendReply!(account, message, text));
+      } finally {
+        sending.delete(item.id);
+      }
+      return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), state: "done" }));
     }
 
     if (seg[0] === "items" && seg.length === 2) {
@@ -257,5 +527,5 @@ export function createApp({ store, token, adapter, intervals }: AppOptions) {
     }
   }
 
-  return { fetch, state, sync };
+  return { fetch, state, sync, registry };
 }
