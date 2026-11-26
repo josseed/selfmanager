@@ -3,6 +3,7 @@ import type { AgentMap, AppState, TopicView } from "../api";
 import { mapApi } from "../api";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
+import { BubbleMap } from "@/components/agents/BubbleMap";
 import { AreaPanel } from "@/components/agents/AreaPanel";
 import { AreaDialog } from "@/components/agents/AreaDialog";
 import { TopicDetail, UNSORTED_ID } from "@/components/agents/TopicDetail";
@@ -19,6 +20,12 @@ function progressLabel(p: AgentMap["progress"], analyzing: number): string | nul
     case "grouping": return "Agrupando…";
     default: return analyzing > 0 ? `Analizando ${plural(analyzing, "tema", "temas")}…` : null;
   }
+}
+
+type View = "areas" | "bubbles";
+const VIEW_KEY = "selfmanager.agentes.view";
+function loadView(): View {
+  try { return localStorage.getItem(VIEW_KEY) === "bubbles" ? "bubbles" : "areas"; } catch { return "areas"; }
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -42,6 +49,11 @@ export function Agentes({ state }: { state: AppState }) {
   const [error, setError] = useState<string | null>(null);
   const [openTopicId, setOpenTopicId] = useState<string | null>(null);
   const [editAreaId, setEditAreaId] = useState<string | null>(null);
+  const [view, setViewState] = useState<View>(loadView);
+  const setView = (v: View) => {
+    setViewState(v);
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage unavailable */ }
+  };
   const gen = useRef(0);
   const spaceRef = useRef(spaceId);
   spaceRef.current = spaceId;
@@ -127,6 +139,16 @@ export function Agentes({ state }: { state: AppState }) {
         )}
         {shownError && <span className="max-w-[320px] truncate text-[11px] text-urgent" title={shownError}>{shownError}</span>}
         {!noProjects && (
+          <div role="radiogroup" aria-label="Vista" className="flex overflow-hidden rounded-md border text-[11px]">
+            {([["areas", "Áreas"], ["bubbles", "Burbujas"]] as const).map(([v, text]) => (
+              <button
+                key={v} type="button" role="radio" aria-checked={view === v} onClick={() => setView(v)}
+                className={`cursor-pointer px-2 py-[3px] ${view === v ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              >{text}</button>
+            ))}
+          </div>
+        )}
+        {!noProjects && (
           <Button variant="outline" size="xs" disabled={!map || map.progress.phase !== "idle"} onClick={() => void run(() => mapApi.reorderMap())}>
             Reordenar
           </Button>
@@ -143,6 +165,13 @@ export function Agentes({ state }: { state: AppState }) {
             )}
             {(panels.length > 0 || others.length > 0 || hasSin) && (
               <>
+                {view === "bubbles" ? (
+                  <>
+                    <p className="mb-3 text-[11px] text-muted-foreground">tamaño = sesiones · color = área · anillo naranja = necesita atención · anillo azul = trabajando</p>
+                    <BubbleMap panels={panels} others={others} sin={hasSin ? sin : null} onOpenTopic={setOpenTopicId} onEditArea={setEditAreaId} />
+                  </>
+                ) : (
+                <>
                 <p className="mb-3 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
                   <span><i className="mr-1.5 inline-block size-2 rounded-full bg-info" />trabajando ahora</span>
                   <span><i className="mr-1.5 inline-block size-2 rounded-full bg-urgent" />olvidadas / te espera</span>
@@ -158,6 +187,8 @@ export function Agentes({ state }: { state: AppState }) {
                     )}
                   </div>
                 </div>
+                </>
+                )}
               </>
             )}
           </div>
