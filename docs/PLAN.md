@@ -234,6 +234,23 @@ Los agentes corren con **Sonnet**; Opus solo define contratos, integra y revisa.
 
 **Rutas:** `POST /areas/:id`, `POST /topics/:id/area`.
 
+### Ola 7 · Esperando respuesta y Slack en vivo
+
+**Objetivo:** seguir lo que tú preguntas y que nada de Slack llegue tarde.
+
+**Parte A: "Esperando respuesta"** (sin nada de tu lado)
+1. **Qué se sigue:** tus mensajes en DMs, en DMs de grupo y en hilos donde mencionas a alguien. Se toman de los que ya lee el núcleo y de los enviados desde Self Manager. La IA rápida descarta los que no piden nada ("ok", "gracias") y escribe un título corto.
+2. **Estados:** *esperando* → *respondió*, cuando otra persona escribe después de ti en esa conversación o hilo. Pasado el plazo sin respuesta queda en *sin respuesta*. El plazo es de 24 h hábiles por defecto y se configura por espacio. *Ya no espero* lo cierra.
+3. **Ahora:** una pestaña nueva, "Esperando", entre Pendientes y Pospuestas. Se divide en "Sin respuesta pasado el plazo" y "Esperando", y tiene filtros por Todos / DMs / Hilos. Cuando llega una respuesta o se vence el plazo, el ítem pasa a Pendientes ("Lucas respondió" con la conversación, o "Sin respuesta de Lucas hace 1 d"), con Responder, Seguir esperando y Hecho. "Recordar" deja un borrador de recordatorio, que nunca se envía solo.
+
+**Parte B: Slack Socket Mode** (necesita un token `xapp-…` y el manifiesto actualizado)
+1. **Conexión:** un WebSocket desde el núcleo con el token de app (`connections:write`), guardado en el Llavero. Recibe en el momento los eventos de usuario `message.im`, `message.mpim`, `message.channels` y `message.groups`. Así llegan al instante las menciones directas y a tus grupos (@grupo, @here, @channel), las respuestas en hilos donde participas, los DMs que envías y los que recibes.
+2. **Respaldo:** la consulta cada minuto que ya existe se mantiene. Si el socket se cae, el núcleo reconecta con espera creciente y la interfaz lo muestra en el indicador "Slack en vivo".
+3. **Menciones a grupos:** se leen tus grupos con `usergroups.users.list` y las menciones a grupos donde estás cuentan como menciones.
+4. **Conectar:** el manifiesto de `docs/connectors/` se actualiza con `socket_mode_enabled`, los eventos y `usergroups:read`. En Ajustes, la cuenta de Slack muestra "Activar en vivo", con una guía para crear el token en la app de Slack y un campo para pegarlo, que se guarda en el Llavero.
+
+**Orden:** primero A, que funciona con la consulta actual; después B.
+
 ### Lo que necesita al usuario
 
 | Cuándo | Qué |
