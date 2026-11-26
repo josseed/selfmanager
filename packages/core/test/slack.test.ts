@@ -155,6 +155,35 @@ describe("slack connector", () => {
       expect(JSON.parse(again.cursor.value!)).toEqual({ C1: fresh, C9: "1.0" });
     });
 
+    test("respuestas en hilos: trae las nuevas, salta bots y el padre, y guarda marca por hilo", async () => {
+      const base = ts(3000), parent = ts(90000), r1 = ts(2000), r2 = ts(1000);
+      const s = setup({
+        "conversations.history": () => ({
+          ok: true,
+          messages: [{ ts: parent, bot_id: "B1", text: "post del bot", reply_count: 3, latest_reply: r2 }],
+        }),
+        "conversations.replies": (p) => ({
+          ok: true,
+          messages: [
+            { ts: parent, bot_id: "B1", text: "post del bot", thread_ts: parent },
+            { ts: ts(90000), user: "UALICE", text: "viejo", thread_ts: parent },
+            { ts: r1, user: "UBOB", text: "respuesta", thread_ts: parent },
+            { ts: r2, bot_id: "B1", text: "bot", thread_ts: parent },
+          ].filter((m) => Number(m.ts) > Number(p.oldest)),
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.fetchNew(account, [place], { value: JSON.stringify({ C1: base }) });
+      expect(r.messages.map((m) => m.text)).toEqual(["respuesta"]);
+      expect(r.messages[0]).toMatchObject({ id: `acc1:C1:${r1}`, threadKey: `C1:${parent}` });
+      // sin marca mira 24h atrás aunque el cursor del canal sea más nuevo
+      expect(Math.abs(Number(s.reqs.find((x) => x.method === "conversations.replies")!.params.oldest) - (now() - 86400))).toBeLessThan(5);
+      expect(JSON.parse(r.cursor.value!)).toEqual({ C1: base, [`C1/${parent}`]: r2 });
+      const again = await s.slack.fetchNew(account, [place], r.cursor);
+      expect(again.messages).toHaveLength(0);
+      expect(s.reqs.filter((x) => x.method === "conversations.replies")).toHaveLength(1);
+    });
+
     test("error de Slack sale en español", async () => {
       const s = setup({ "conversations.history": () => ({ ok: false, error: "channel_not_found" }) });
       withToken(s);
@@ -259,11 +288,12 @@ describe("slack connector", () => {
 
     test("ratelimited a mitad del bucle devuelve parcial y la siguiente vuelta continúa", async () => {
       let limited = true;
+      const t = ts(100); // fixed: a fresh ts per call would look new again on the second pass
       const s = setup({
         "conversations.list": () => convList(6),
         "conversations.history": (p) => {
           if (p.channel === "D03" && limited) return new Response("{}", { status: 429, headers: { "retry-after": "30" } });
-          return { ok: true, messages: [{ ts: ts(100), user: "UALICE", text: p.channel }] };
+          return { ok: true, messages: [{ ts: t, user: "UALICE", text: p.channel }] };
         },
         ...noSearch,
       });

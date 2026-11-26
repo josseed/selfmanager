@@ -9,6 +9,8 @@ import type { ConnectorContext, Cursor, MessageConnector, SentMessage } from "./
 const API = "https://slack.com/api/";
 const DAY = 86400;
 const MAX_PER_PLACE = 50;
+const THREAD_WINDOW = 7 * 86400; // parents whose threads are scanned for new replies
+const MAX_THREADS_PER_PLACE = 8; // conversations.replies calls per channel per pass
 const THREAD_MAX = 20;
 const THREAD_MAX_PAGES = 20;
 const MAX_PAGES = 20;
@@ -228,6 +230,34 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     return { messages, latest };
   }
 
+  /**
+   * New human replies in threads of a channel (any parent from the last THREAD_WINDOW, bots included,
+   * since people often answer under bot posts). Each thread keeps its own watermark at `channel/threadTs`;
+   * a thread without one looks back 24h (or further, to the channel cursor): replies already turned into
+   * items are dropped later by id, so the overlap is harmless and nothing slips past a moving cursor.
+   */
+  async function threadRepliesSince(account: Account, token: string, info: AuthInfo, channel: string, cur: Record<string, string>) {
+    const dayAgo = Date.now() / 1000 - DAY;
+    const base = cur[channel] && Number(cur[channel]) < dayAgo ? cur[channel] : fmtTs(dayAgo);
+    const j = await call(token, "conversations.history", { channel, oldest: fmtTs(Date.now() / 1000 - THREAD_WINDOW), limit: 200 });
+    const active = ((j.messages ?? []) as Json[])
+      .map((p) => ({ p, mark: cur[`${channel}/${p.ts}`] ?? base }))
+      .filter(({ p, mark }) => Number(p.reply_count) > 0 && p.latest_reply && Number(p.latest_reply) > Number(mark))
+      .sort((a, b) => Number(a.p.latest_reply) - Number(b.p.latest_reply))
+      .slice(0, MAX_THREADS_PER_PLACE); // the rest wait for the next pass (their watermark doesn't move)
+    const messages: Message[] = [];
+    const marks: Record<string, string> = {};
+    for (const { p, mark } of active) {
+      const r = await call(token, "conversations.replies", { channel, ts: p.ts, oldest: mark, limit: 100 });
+      const kept = ((r.messages ?? []) as Json[])
+        .filter((m) => m.ts !== p.ts && Number(m.ts) > Number(mark) && isHuman(m, account.me))
+        .sort((a, b) => Number(a.ts) - Number(b.ts));
+      for (const m of kept) messages.push(await toMessage(account, token, info, channel, m));
+      marks[`${channel}/${p.ts}`] = String(p.latest_reply);
+    }
+    return { messages, marks };
+  }
+
   // ---- Wave 7: follow-ups (read-only) ----------------------------------------------------------
 
   const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
@@ -350,8 +380,17 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
         const r = await historySince(account, token, info, channel, cur[channel]);
         messages.push(...r.messages);
         if (r.latest) next[channel] = r.latest;
+        // Replies never show up in conversations.history: read threads with new activity too.
+        const t = await threadRepliesSince(account, token, info, channel, cur);
+        messages.push(...t.messages);
+        Object.assign(next, t.marks);
       }
-      return { messages: messages.sort(byTime), cursor: { value: JSON.stringify(next) } };
+      // Drop thread watermarks once the thread has been quiet longer than the scan window.
+      const horizon = Date.now() / 1000 - THREAD_WINDOW;
+      for (const k of Object.keys(next)) if (k.includes("/") && Number(next[k]) < horizon) delete next[k];
+      const seen = new Set<string>();
+      const unique = messages.filter((m) => !seen.has(m.id) && !!seen.add(m.id));
+      return { messages: unique.sort(byTime), cursor: { value: JSON.stringify(next) } };
     },
 
     async directToMe(account, since) {
