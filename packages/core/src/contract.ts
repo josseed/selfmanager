@@ -50,6 +50,15 @@ export interface AppState {
   badge: number;
   /** App-wide settings. */
   settings: { notifications: boolean };
+  /**
+   * Wave 7: "Esperando a otros" of the active space: items in state "waiting" — your sent questions
+   * (origin "outgoing", status esperando) and T3 runs still working — oldest first. Answered or
+   * overdue follow-ups go back to the queue (state "open") with reasons "X respondió" /
+   * "Sin respuesta de X hace 1 d"; T3 runs go back when they finish (as today).
+   */
+  waiting: Item[];
+  /** Wave 7: business hours before an unanswered question is flagged, for the active space (default 24). */
+  followUpHours: number;
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
   connectors: (ConnectorInfo & { appConfigured: boolean })[];
   /**
@@ -93,7 +102,8 @@ export type RefreshReq = Record<string, never>;
 
 /** POST /items/:id — returns the Item. */
 export interface ItemActionReq {
-  action: "done" | "snooze" | "reopen" | "draft";
+  /** Wave 7: "stopWaiting" = "Ya no espero" (done); "keepWaiting" = "Seguir esperando" (back to waiting, new dueAt). */
+  action: "done" | "snooze" | "reopen" | "draft" | "stopWaiting" | "keepWaiting";
   until?: string;
   draft?: string;
 }
@@ -180,7 +190,11 @@ export type AgentPromptReq = Record<string, never>;
 export interface AckNoticesReq { ids: string[] }
 
 /** POST /settings — change app settings (currently only "Avisos"). Returns AppState. */
-export interface SettingsReq { notifications?: boolean }
+export interface SettingsReq {
+  notifications?: boolean;
+  /** Wave 7: active space's follow-up deadline in business hours (1–240). */
+  followUpHours?: number;
+}
 
 // ---- Context: conversation of an item ------------------------------------------------------
 

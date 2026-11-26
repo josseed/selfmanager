@@ -71,8 +71,9 @@ export interface Message {
   where?: string;
 }
 
-export type ItemOrigin = "direct" | "monitor" | "agent";
-export type ItemState = "open" | "done" | "snoozed";
+export type ItemOrigin = "direct" | "monitor" | "agent" | "outgoing";
+/** "waiting": waiting on someone else (your sent question, or T3 working); shown in "Esperando a otros", not in Pendientes. */
+export type ItemState = "open" | "done" | "snoozed" | "waiting";
 
 /** Something waiting on you, shown in "Ahora". */
 export interface Item {
@@ -97,6 +98,8 @@ export interface Item {
   message?: Message | null;
   /** Set once a reply was sent from the app (by the user's click). */
   repliedAt?: string | null;
+  /** Wave 7: you asked someone something (origin "outgoing"). */
+  followUp?: FollowUp | null;
   /** ISO: when it was marked done. Null/absent for open items and for items closed before this existed. */
   closedAt?: string | null;
 }
@@ -248,4 +251,22 @@ export interface Area {
   pinned: boolean;
   nameByUser: boolean;
   createdAt: string;
+}
+
+// ---- Wave 7: waiting on others ---------------------------------------------------------------
+
+/** A message you sent that asks or requests something, followed until someone answers. */
+export interface FollowUp {
+  kind: "dm" | "mpim" | "thread";
+  /** Who you are waiting on ("Lucas", "Javier, Ana", "#scrapers"). */
+  who: string;
+  /** Your message (mrkdwn with labels, like Message.text). */
+  sentText: string;
+  sentAt: string;
+  /** When to tell you "sin respuesta" (sentAt + the space's business-hours deadline). */
+  dueAt: string;
+  /** "esperando" → "respondio" (someone else wrote after you) | "vencido" (past dueAt, no answer). */
+  status: "esperando" | "respondio" | "vencido";
+  /** The first answer, when status is "respondio". */
+  reply?: Message | null;
 }
