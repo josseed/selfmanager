@@ -63,7 +63,7 @@ export function App() {
   useEffect(() => { if (badge !== undefined) void setBadge(badge); }, [badge]);
 
   // Poll fast while T3 is working on something sent from Ahora, slowly otherwise.
-  const working = state?.queue.some((q) => q.item.agentRun?.status === "working") ?? false;
+  const working = (state?.queue.some((q) => q.item.agentRun?.status === "working") || state?.waiting.some((i) => i.agentRun?.status === "working")) ?? false;
   useEffect(() => {
     const t = setInterval(refresh, working ? 3000 : 15000);
     return () => clearInterval(t);
@@ -91,6 +91,7 @@ export function App() {
     select: (id) => { setSelected(id); setCursorId(null); },
     done: () => { if (heroId) void act(heroId, { action: "done" }); },
     snooze: (until) => { if (heroId) void act(heroId, { action: "snooze", until }); },
+    followUp: (action) => { if (heroId) void act(heroId, { action }); },
   };
 
   const switchSpace = async (id: string) => {

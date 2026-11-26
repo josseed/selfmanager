@@ -8,7 +8,7 @@ export function tomorrowAt9(): string {
 }
 
 /** Everything the Ahora screen, the keyboard shortcuts and the palette share about the queue. */
-export type AhoraTab = "pendientes" | "pospuestas" | "resueltas";
+export type AhoraTab = "pendientes" | "esperando" | "pospuestas" | "resueltas";
 
 export interface QueueCtl {
   tab: AhoraTab;
@@ -21,4 +21,6 @@ export interface QueueCtl {
   select: (id: string) => void;
   done: () => void;
   snooze: (until: string) => void;
+  /** "Seguir esperando" / "Ya no espero" on the hero. */
+  followUp: (action: "keepWaiting" | "stopWaiting") => void;
 }
