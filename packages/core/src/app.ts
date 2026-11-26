@@ -1,4 +1,6 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { AnalysisEngine, AnalysisError, analysisProjectIds } from "./agents/analysis";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
@@ -49,6 +51,8 @@ const spaceFields = (b: Body, partial: boolean) => {
 };
 
 export interface AppOptions {
+  /** App data folder; the analysis project folders live inside it. Tests pass a temp dir. */
+  dataDir?: string;
   store: Store;
   token: string;
   adapter: AgentAdapter;
@@ -96,7 +100,7 @@ function parseChoice(raw: string | null): AiChoice | null {
   return null;
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen }: AppOptions) {
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, dataDir = join(tmpdir(), "selfmanager-data") }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
@@ -156,7 +160,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
 
   const notices = new Notices(store);
   const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices });
-  const analysis = new AnalysisEngine({ store, adapter });
+  const analysis = new AnalysisEngine({ store, adapter, dataDir });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), () => analysis.step());
   const sending = new Set<string>(); // items with a reply in flight
@@ -437,8 +441,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         req.enabled = b.enabled;
       }
       if (b.model !== undefined) {
-        if (b.model !== "sonnet" && b.model !== "sol") throw bad("invalid model");
-        req.model = b.model;
+        const m = b.model as unknown as Record<string, unknown> | null;
+        if (!m || typeof m !== "object" || typeof m.provider !== "string" || typeof m.model !== "string") throw bad("invalid model");
+        req.model = { provider: m.provider, model: m.model }; // the engine validates it against T3's list
       }
       if (b.contextPath !== undefined) {
         if (b.contextPath !== null && (typeof b.contextPath !== "string" || b.contextPath.length > 1000)) throw bad("invalid contextPath");

@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createT3Adapter } from "../src/agents/t3";
+import { createT3Adapter, DEFAULT_PROVIDERS, readModels } from "../src/agents/t3";
 import { AnalysisEngine, AnalysisError, analysisProjectIds, analysisTitle, parseReply, suggestedContextPath } from "../src/agents/analysis";
 import { TopicEngine } from "../src/agents/topics";
 import type { AgentAdapter, AgentModel } from "../src/agents/types";
@@ -30,10 +30,17 @@ class FakeAdapter implements AgentAdapter {
   messages = new Map<string, { role: string; text: string }[]>();
   prs = new Map<string, string[]>();
   failStart = false;
+  failAdd: string | null = null;
+  modelList: { id: string; name: string; models: string[] }[] = [
+    { id: "claudeAgent", name: "Claude", models: ["claude-sonnet-5-5", "claude-opus-4-8"] },
+    { id: "codex", name: "Codex", models: ["gpt-6.1-sol", "gpt-6-astra"] },
+  ];
+  async listModels() { return this.modelList; }
   async detect() { return { installed: this.installed, running: this.running }; }
   async listProjects() { return []; }
   async listSessions() { return []; }
   async addProject(path: string, title: string) {
+    if (this.failAdd) throw new Error(this.failAdd);
     this.added.push({ path, title });
     return `analysis-proj-${this.added.length}`;
   }
@@ -64,10 +71,12 @@ let store: Store;
 let adapter: FakeAdapter;
 let engine: AnalysisEngine;
 let ctx: string;
+let dataDir: string;
 
 const putSession = (id: string, projectId: string, hours: number, status: AgentStatus = "done", title = `sesión ${id}`) =>
   store.put("agentSession", { id, adapter: "t3", projectId, title, status, lastMessage: `último ${id}`, updatedAt: hoursAgo(hours), url: `https://t3/s/${id}` } satisfies AgentSession);
-const enable = (model?: "sonnet" | "sol") => engine.setSettings("s1", { enabled: true, contextPath: ctx, model });
+const SOL = { provider: "codex", model: "gpt-6.1-sol" };
+const enable = (model?: { provider: string; model: string }) => engine.setSettings("s1", { enabled: true, contextPath: ctx, model });
 const runs = (sp = "s1") => store.list("analysisRun", sp).sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.id.localeCompare(b.id));
 const topicWith = (id: string, sessionIds: string[], sp = "s1") => {
   store.put("topic", { id, spaceId: sp, name: `Tema ${id}`, summary: `resumen ${id}`, pinned: false, nameByUser: false, x: 0, y: 0, createdAt: hoursAgo(1000) });
@@ -78,7 +87,8 @@ beforeEach(() => {
   now = NOW0;
   store = new Store(mkdtempSync(join(tmpdir(), "sm-analysis-")));
   adapter = new FakeAdapter();
-  engine = new AnalysisEngine({ store, adapter, now: () => now });
+  dataDir = mkdtempSync(join(tmpdir(), "sm-data-"));
+  engine = new AnalysisEngine({ store, adapter, now: () => now, dataDir });
   ctx = mkdtempSync(join(tmpdir(), "sm-ctx-"));
   store.put("space", { id: "s1", name: "Mi Espacio", letter: "M", color: "#111111", order: 0 });
   store.put("space", { id: "s2", name: "Otro", letter: "O", color: "#222222", order: 1 });
@@ -88,7 +98,7 @@ beforeEach(() => {
 
 describe("ajustes y proyecto de análisis", () => {
   test("por defecto está apagado y sugiere la carpeta del proyecto principal", () => {
-    expect(engine.settings("s1")).toEqual({ enabled: false, contextPath: null, model: "sonnet", t3ProjectId: null });
+    expect(engine.settings("s1")).toEqual({ enabled: false, contextPath: null, model: { provider: "claudeAgent", model: "claude-sonnet-5-5" }, t3ProjectId: null });
     store.put("agentProject", { id: "pc", adapter: "t3", name: "gamma", path: "/code/g", spaceId: "s1" });
     putSession("a", "pa", 50);
     putSession("b", "pc", 50);
@@ -102,13 +112,13 @@ describe("ajustes y proyecto de análisis", () => {
   test("activar crea el proyecto <espacio>-analisis una sola vez", async () => {
     await enable();
     await enable();
-    await engine.setSettings("s1", { model: "sol" });
+    await engine.setSettings("s1", { model: SOL });
     await engine.setSettings("s1", { enabled: false });
     await engine.setSettings("s1", { enabled: true });
     expect(adapter.added.length).toBe(1);
     expect(adapter.added[0].title).toBe("mi-espacio-analisis");
     expect(adapter.added[0].path).toBe(adapter.added[0].path.startsWith("/") ? adapter.added[0].path : "");
-    expect(engine.settings("s1")).toMatchObject({ enabled: true, model: "sol", t3ProjectId: "analysis-proj-1" });
+    expect(engine.settings("s1")).toMatchObject({ enabled: true, model: SOL, t3ProjectId: "analysis-proj-1" });
     expect(engine.view("s1").projectName).toBe("mi-espacio-analisis");
     expect(analysisTitle("Ñandú  Prod!")).toBe("nandu-prod-analisis");
     expect(analysisTitle("???")).toBe("espacio-analisis");
@@ -277,7 +287,7 @@ describe("topes", () => {
     putSession("a", "pa", 30);
     await engine.launchDue("s1");
     expect(adapter.starts[0]).toMatchObject({ projectId: "analysis-proj-1", model: { provider: "claudeAgent", model: "claude-sonnet-5-5" } });
-    await engine.setSettings("s1", { model: "sol" });
+    await engine.setSettings("s1", { model: SOL });
     adapter.finish("th1", null);
     await engine.poll();
     now += 7 * 3_600_000;
@@ -511,6 +521,155 @@ describe("el sync y los tiempos", () => {
   });
 });
 
+describe("carpeta propia con enlaces al contexto", () => {
+  const snapshot = (dir: string): string[] => readdirSync(dir, { recursive: true }).map(String).sort();
+  const mkContext = () => {
+    writeFileSync(join(ctx, "CLAUDE.md"), "reglas");
+    writeFileSync(join(ctx, "AGENTS.md"), "agentes");
+    mkdirSync(join(ctx, ".claude/skills"), { recursive: true });
+    mkdirSync(join(ctx, ".agents"));
+    mkdirSync(join(ctx, "repo-a"));
+  };
+
+  test("crea la carpeta en <datos>/analisis/<espacio> con enlaces, y el proyecto apunta a ella", async () => {
+    mkContext();
+    const before = snapshot(ctx);
+    await enable();
+    const dir = join(dataDir, "analisis", "mi-espacio");
+    expect(adapter.added[0]).toEqual({ path: dir, title: "mi-espacio-analisis" });
+    const real = realpathSync(ctx);
+    for (const [name, target] of [["CLAUDE.md", "CLAUDE.md"], ["AGENTS.md", "AGENTS.md"], [".agents", ".agents"], ["contexto", ""], [".claude/skills", ".claude/skills"]]) {
+      const p = join(dir, name);
+      expect(lstatSync(p).isSymbolicLink()).toBe(true);
+      expect(realpathSync(p)).toBe(realpathSync(join(real, target)));
+    }
+    expect(lstatSync(join(dir, ".claude")).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(dir, "contexto/CLAUDE.md"), "utf8")).toBe("reglas");
+    expect(snapshot(ctx)).toEqual(before); // nothing written in the context folder
+  });
+
+  test("solo enlaza lo que existe", async () => {
+    writeFileSync(join(ctx, "CLAUDE.md"), "x");
+    await enable();
+    const dir = join(dataDir, "analisis", "mi-espacio");
+    expect(readdirSync(dir).sort()).toEqual(["CLAUDE.md", "contexto"]);
+  });
+
+  test("no sigue enlaces que salen de la carpeta de contexto", async () => {
+    const outside = mkdtempSync(join(tmpdir(), "sm-outside-"));
+    writeFileSync(join(outside, "secreto.md"), "x");
+    symlinkSync(join(outside, "secreto.md"), join(ctx, "AGENTS.md"));
+    writeFileSync(join(ctx, "CLAUDE.md"), "x");
+    await enable();
+    expect(readdirSync(join(dataDir, "analisis", "mi-espacio")).sort()).toEqual(["CLAUDE.md", "contexto"]);
+  });
+
+  test("al cambiar la carpeta de contexto repara los enlaces y no crea otro proyecto", async () => {
+    mkContext();
+    await enable();
+    const ctx2 = mkdtempSync(join(tmpdir(), "sm-ctx2-"));
+    writeFileSync(join(ctx2, "CLAUDE.md"), "otro");
+    const before = snapshot(ctx);
+    await engine.setSettings("s1", { contextPath: ctx2 });
+    const dir = join(dataDir, "analisis", "mi-espacio");
+    expect(adapter.added.length).toBe(1);
+    expect(readFileSync(join(dir, "CLAUDE.md"), "utf8")).toBe("otro");
+    expect(realpathSync(join(dir, "contexto"))).toBe(realpathSync(ctx2));
+    expect(readdirSync(dir).sort()).toEqual(["CLAUDE.md", "contexto"]); // stale links gone, empty .claude removed
+    expect(snapshot(ctx)).toEqual(before);
+  });
+
+  test("al iniciar un análisis repara los enlaces rotos y el mensaje lleva la carpeta real", async () => {
+    mkContext();
+    await enable();
+    const dir = join(dataDir, "analisis", "mi-espacio");
+    rmSync(join(dir, "contexto"));
+    putSession("a", "pa", 30);
+    await engine.launchDue("s1");
+    expect(realpathSync(join(dir, "contexto"))).toBe(realpathSync(ctx));
+    const prompt = adapter.starts[0].prompt;
+    expect(prompt).toContain(realpathSync(ctx));
+    expect(prompt).toContain("./contexto");
+    expect(prompt).toContain("SOLO LECTURA");
+  });
+
+  test("si T3 rechaza el proyecto, el error trae la primera línea de la CLI, recortada y sin stack", async () => {
+    adapter.failAdd = "t3 project add salió con código 1: ProjectAlreadyExistsError: ya existe\n    at stack.js:1\n    at x";
+    await expect(enable()).rejects.toMatchObject({
+      status: 409,
+      message: "No se pudo crear el proyecto de análisis en T3: t3 project add salió con código 1: ProjectAlreadyExistsError: ya existe",
+    });
+    adapter.failAdd = "x".repeat(500);
+    const err = (await enable().catch((e) => e)) as Error;
+    expect(err.message).toBe(`No se pudo crear el proyecto de análisis en T3: ${"x".repeat(160)}`);
+    expect(engine.settings("s1").t3ProjectId).toBeNull();
+  });
+});
+
+describe("proveedor y modelo", () => {
+  test("migra los valores viejos y completa los que faltan", () => {
+    store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: "sol", t3ProjectId: "p" }));
+    expect(engine.settings("s1").model).toEqual(SOL);
+    store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: "sonnet", t3ProjectId: "p" }));
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
+    store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: { provider: "x y", model: 3 }, t3ProjectId: null }));
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
+    store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: { provider: "codex", model: "gpt-6-astra" }, t3ProjectId: null }));
+    expect(engine.settings("s1").model).toEqual({ provider: "codex", model: "gpt-6-astra" });
+  });
+
+  test("valida contra la lista de T3 y la vista la ofrece", async () => {
+    await enable();
+    await engine.setSettings("s1", { model: { provider: "claudeAgent", model: "claude-opus-4-8" } });
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-opus-4-8" });
+    for (const bad of [{ provider: "codex", model: "claude-opus-4-8" }, { provider: "otro", model: "m" }, { provider: "codex", model: "a b" }, "sol", null]) {
+      await expect(engine.setSettings("s1", { model: bad as any })).rejects.toMatchObject({ status: 400 });
+    }
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-opus-4-8" });
+    await engine.view("s1"); // triggers the (async) refresh
+    await new Promise((r) => setTimeout(r, 5));
+    expect(engine.view("s1").providers).toEqual(adapter.modelList);
+  });
+
+  test("sin lista usa el slug estricto; el modelo elegido siempre aparece en la vista", async () => {
+    adapter.modelList = [];
+    adapter.listModels = async () => [];
+    await engine.setSettings("s1", { model: { provider: "mi-proveedor", model: "m1:x" } });
+    expect(engine.settings("s1").model).toEqual({ provider: "mi-proveedor", model: "m1:x" });
+    expect(engine.view("s1").providers.find((p) => p.id === "mi-proveedor")!.models).toEqual(["m1:x"]);
+    await expect(engine.setSettings("s1", { model: { provider: "p", model: "../x" } })).rejects.toMatchObject({ status: 400 });
+  });
+
+  test("el análisis arranca con el proveedor y modelo elegidos", async () => {
+    await enable({ provider: "claudeAgent", model: "claude-opus-4-8" });
+    putSession("a", "pa", 30);
+    await engine.launchDue("s1");
+    expect(adapter.starts[0].model).toEqual({ provider: "claudeAgent", model: "claude-opus-4-8" });
+  });
+
+  test("el adaptador lee proveedores y modelos de la base de T3 (más usados primero) y cae a los defaults", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sm-t3models-"));
+    const db = join(dir, "state.sqlite");
+    const d = new Database(db);
+    d.run("CREATE TABLE projection_threads (thread_id TEXT, model_selection_json TEXT)");
+    d.run("CREATE TABLE projection_projects (project_id TEXT, default_model_selection_json TEXT)");
+    const sel = (i: string, m: string) => JSON.stringify({ instanceId: i, model: m });
+    for (const [i, m, n] of [["codex", "gpt-a", 3], ["codex", "gpt-b", 1], ["claudeAgent", "c-1", 2], ["raro", "m", 1]] as const) {
+      for (let k = 0; k < n; k++) d.run("INSERT INTO projection_threads VALUES (?, ?)", [`t${i}${m}${k}`, sel(i, m)]);
+    }
+    d.run("INSERT INTO projection_projects VALUES ('p', ?)", [sel("claudeAgent", "c-2")]);
+    d.run("INSERT INTO projection_projects VALUES ('q', NULL)");
+    d.run("INSERT INTO projection_threads VALUES ('mal', ?)", [sel("../x", "m")]);
+    d.close();
+    expect(readModels(db)).toEqual([
+      { id: "codex", name: "Codex", models: ["gpt-a", "gpt-b"] },
+      { id: "claudeAgent", name: "Claude", models: ["c-1", "c-2"] },
+      { id: "raro", name: "raro", models: ["m"] },
+    ]);
+    expect(readModels(join(dir, "no-existe.sqlite"))).toEqual(DEFAULT_PROVIDERS);
+  });
+});
+
 describe("rutas", () => {
   let app: ReturnType<typeof createApp>;
   const call = async (path: string, body: unknown = {}) => {
@@ -523,14 +682,14 @@ describe("rutas", () => {
     store.put("agentSession", { id, adapter: "t3", projectId, title: `sesión ${id}`, lastMessage: "", status: "done", updatedAt: new Date(Date.now() - hours * 3_600_000).toISOString(), url: `https://t3/s/${id}` });
   beforeEach(() => {
     store.setSetting("activeSpace", "s1");
-    app = createApp({ store, token: "tok", adapter });
+    app = createApp({ store, token: "tok", adapter, dataDir });
   });
 
   test("POST /analysis/settings devuelve el mapa; 400 con carpeta inválida; 409 sin T3", async () => {
-    const r = await call("/analysis/settings", { enabled: true, contextPath: ctx, model: "sol" });
+    const r = await call("/analysis/settings", { enabled: true, contextPath: ctx, model: SOL });
     expect(r.status).toBe(200);
     const map = r.body as AgentMap;
-    expect(map.analysis).toMatchObject({ enabled: true, model: "sol", projectName: "mi-espacio-analisis", running: 0, error: null });
+    expect(map.analysis).toMatchObject({ enabled: true, model: SOL, projectName: "mi-espacio-analisis", running: 0, error: null });
     expect(adapter.added.length).toBe(1);
     expect((await call("/analysis/settings", { contextPath: "relativa" })).status).toBe(400);
     expect((await call("/analysis/settings", { contextPath: join(ctx, "nada") })).status).toBe(400);

@@ -33,7 +33,7 @@ const connectors: MessageConnector[] = [createSlackConnector(ctx), createGmailCo
 // The user's own logged-in Claude Code / Codex, chosen per space; never an API key.
 const ai = createAiHost();
 
-const app = createApp({ store, token, adapter: t3Adapter, connectors, ai, secrets });
+const app = createApp({ store, dataDir, token, adapter: t3Adapter, connectors, ai, secrets });
 
 const server = Bun.serve({
   hostname: "127.0.0.1",

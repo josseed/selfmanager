@@ -216,7 +216,9 @@ export interface AnalysisView {
   contextPath: string | null;
   /** Suggested default (root of the space's main T3 project). */
   suggestedContextPath: string | null;
-  model: "sonnet" | "sol";
+  model: { provider: string; model: string };
+  /** T3 providers and the models they offer (from T3's own state; defaults when unreadable). */
+  providers: { id: string; name: string; models: string[] }[];
   /** T3 project "<espacio>-analisis" once created (link to open it is not needed). */
   projectName: string | null;
   /** Analysis threads running now. */
@@ -309,10 +311,10 @@ export interface OpenReq { url: string }
 
 /**
  * POST /analysis/settings — per active space. Enabling it (with a contextPath) creates the
- * "<espacio>-analisis" T3 project on that folder (`t3 project add <path> --title …`) if missing.
+ * "<espacio>-analisis" T3 project on an own folder of the app (symlinks to the context folder) if missing.
  * Returns AgentMap.
  */
-export interface AnalysisSettingsReq { enabled?: boolean; contextPath?: string | null; model?: "sonnet" | "sol" }
+export interface AnalysisSettingsReq { enabled?: boolean; contextPath?: string | null; model?: { provider: string; model: string } }
 
 /** POST /topics/:id/analyze — analyze that topic's stale sessions now (id "unsorted" = Sin tema). Returns AgentMap. */
 export type AnalyzeTopicReq = Record<string, never>;

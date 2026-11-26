@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AgentProject, AgentSession, AgentStatus } from "../model";
-import type { AgentAdapter, Detection, AgentModel } from "./types";
+import type { AgentAdapter, Detection, AgentModel, ProviderModels } from "./types";
 
 // T3 adapter. Phase 0 only detects T3; sessions, sending and replies arrive in phase 1
 // through T3's public CLI (`t3 thread start/send/show/list --json`).
@@ -148,6 +148,49 @@ const sameDir = (a: string, b: string): boolean => {
   return a === b || real(a) === real(b);
 };
 
+export const DEFAULT_PROVIDERS: ProviderModels[] = [
+  { id: "claudeAgent", name: "Claude", models: ["claude-sonnet-5-5"] },
+  { id: "codex", name: "Codex", models: ["gpt-6.1-sol"] },
+];
+const providerName = (id: string) => (id === "claudeAgent" ? "Claude" : id === "codex" ? "Codex" : id);
+const SLUG = /^[A-Za-z0-9._:-]{1,80}$/;
+
+/** Provider instances and models seen in threads (most used first) and project defaults. Falls back to the known defaults. */
+export function readModels(dbPath: string): ProviderModels[] {
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.run("PRAGMA busy_timeout = 3000");
+    db.run("PRAGMA query_only = ON");
+    const sel = (table: string, col: string) =>
+      `SELECT json_extract(${col},'$.instanceId') AS p, json_extract(${col},'$.model') AS m, COUNT(*) AS n FROM ${table} WHERE ${col} IS NOT NULL GROUP BY 1, 2`;
+    const rows: { p: unknown; m: unknown; n: number }[] = [];
+    for (const [t, c] of [["projection_threads", "model_selection_json"], ["projection_projects", "default_model_selection_json"]]) {
+      try {
+        rows.push(...(db.query(sel(t, c)).all() as { p: unknown; m: unknown; n: number }[]));
+      } catch {
+        // table or column missing: skip it
+      }
+    }
+    const byProvider = new Map<string, Map<string, number>>();
+    for (const r of rows) {
+      if (typeof r.p !== "string" || typeof r.m !== "string" || !SLUG.test(r.p) || !SLUG.test(r.m)) continue;
+      const models = byProvider.get(r.p) ?? new Map<string, number>();
+      models.set(r.m, (models.get(r.m) ?? 0) + r.n);
+      byProvider.set(r.p, models);
+    }
+    const total = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
+    const out = [...byProvider]
+      .sort((a, b) => total(b[1]) - total(a[1]))
+      .map(([id, models]) => ({ id, name: providerName(id), models: [...models].sort((a, b) => b[1] - a[1]).map(([m]) => m) }));
+    return out.length ? out : DEFAULT_PROVIDERS;
+  } catch {
+    return DEFAULT_PROVIDERS;
+  } finally {
+    db?.close();
+  }
+}
+
 function readPullRequests(dbPath: string, threadId: string): string[] {
   let db: Database | undefined;
   try {
@@ -260,6 +303,9 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
         await new Promise((r) => setTimeout(r, 300));
       }
       throw new Error("T3 no mostró el proyecto de análisis después de crearlo");
+    },
+    async listModels() {
+      return readModels(dbPath);
     },
     async pullRequests(sessionId) {
       return readPullRequests(dbPath, sessionId);
