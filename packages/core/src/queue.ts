@@ -18,11 +18,21 @@ export function reasonsFor(item: Item, now: Date): Reason[] {
   const hours = (now.getTime() - Date.parse(item.waitingSince)) / 3_600_000;
   if (hours >= 1) r.push({ label: `Esperando hace ${hours < 24 ? Math.floor(hours) + " h" : Math.floor(hours / 24) + " d"}`, weight: Math.min(20, Math.round(hours)), tone: "info" });
   if (item.agentRun?.status === "working") r.push({ label: "En T3", weight: -30, tone: "info" });
+  const f = item.origin === "outgoing" ? item.followUp : null;
+  if (f?.status === "respondio") r.push({ label: `${f.who} respondió`, weight: 80, tone: "ok" });
+  if (f?.status === "vencido") {
+    const h = (now.getTime() - Date.parse(f.sentAt)) / 3_600_000;
+    r.push({ label: `Sin respuesta de ${f.who} hace ${h < 24 ? Math.max(1, Math.floor(h)) + " h" : Math.floor(h / 24) + " d"}`, weight: 60, tone: "urgent" });
+  }
   return r;
 }
 
+/** Waiting on someone else: your sent questions and T3 runs still working. They live in "Esperando a otros", not in Ahora. */
+export const isWaiting = (item: Item): boolean =>
+  item.state !== "done" && (item.state === "waiting" || item.agentRun?.status === "working");
+
 export function isVisible(item: Item, now: Date): boolean {
-  if (item.state === "done") return false;
+  if (item.state === "done" || isWaiting(item)) return false;
   if (item.state === "snoozed" && item.snoozedUntil && Date.parse(item.snoozedUntil) > now.getTime()) return false;
   if (item.origin === "monitor" && (item.verdict === "info" || item.verdict === "resolved")) return false;
   return true;
@@ -48,6 +58,11 @@ export function buildQueue(items: Item[], now = new Date()): QueueEntry[] {
 function time(iso: string): number {
   const t = Date.parse(iso);
   return Number.isNaN(t) ? 0 : t;
+}
+
+/** "Esperando a otros": state "waiting" or a T3 run still working, oldest first. */
+export function buildWaiting(items: Item[]): Item[] {
+  return items.filter(isWaiting).sort((a, b) => time(a.waitingSince) - time(b.waitingSince) || a.id.localeCompare(b.id));
 }
 
 /** Postponed items still asleep (snoozedUntil in the future or none), soonest first, no date last. */

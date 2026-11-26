@@ -4,7 +4,7 @@
 // nor included in thrown errors.
 import type { Account, Message, Place } from "../model";
 import { BoundedMap, resolveSlackText, toSlackMentions, type KnownUser } from "./slack-text";
-import type { ConnectorContext, Cursor, MessageConnector } from "./types";
+import type { ConnectorContext, Cursor, MessageConnector, SentMessage } from "./types";
 
 const API = "https://slack.com/api/";
 const DAY = 86400;
@@ -78,6 +78,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const names = new BoundedMap<string>();
   const wheres = new BoundedMap<string>(); // `${account}:${channel}` → "#canal" | "DM" | "grupo"
   const chanNames = new BoundedMap<string>();
+  const dmUsers = new BoundedMap<string>(); // `${account}:${channel}` → the other user of a DM
   const roster = new Map<string, Map<string, string[]>>(); // account → user id → names seen in users.info
 
   async function call(token: string, method: string, params: Params = {}, maxWaitSecs = 60): Promise<Json> {
@@ -173,6 +174,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     try {
       const c = (await call(token, "conversations.info", { channel })).channel ?? {};
       const w = c.is_im ? "DM" : c.is_mpim ? "grupo" : c.name ? `#${c.name}` : undefined;
+      if (c.is_im && c.user) dmUsers.set(k, String(c.user));
       if (c.name && !c.is_im && !c.is_mpim) chanNames.set(k, String(c.name));
       if (w) wheres.set(k, w);
       return w;
@@ -224,6 +226,36 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     const messages: Message[] = [];
     for (const m of kept) messages.push(await toMessage(account, token, info, channel, m));
     return { messages, latest };
+  }
+
+  // ---- Wave 7: follow-ups (read-only) ----------------------------------------------------------
+
+  const MENTION_RE = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
+
+  /** Who a sent message is addressed to. DM: the partner; group: the members; channel: the mentioned people. */
+  async function recipients(account: Account, token: string, channel: string, kind: SentMessage["kind"], rawText: string): Promise<string> {
+    const who = async (ids: string[]) => {
+      const out: string[] = [];
+      for (const id of ids.slice(0, 4)) out.push(await authorName(account, token, id));
+      return out.join(", ") + (ids.length > 4 ? ` y ${ids.length - 4} más` : "");
+    };
+    try {
+      if (kind === "dm") {
+        await whereOf(account, token, channel);
+        const u = dmUsers.get(`${account.id}:${channel}`);
+        if (u) return await who([u]);
+      } else if (kind === "mpim") {
+        const j = await call(token, "conversations.members", { channel, limit: 20 });
+        const ids = ((j.members ?? []) as string[]).filter((id) => id !== account.me);
+        if (ids.length) return await who(ids);
+      } else {
+        const ids = [...new Set([...rawText.matchAll(MENTION_RE)].map((x) => x[1]))].filter((id) => id !== account.me);
+        if (ids.length) return await who(ids);
+      }
+    } catch {
+      /* fall back to the conversation label */
+    }
+    return kind === "dm" ? "DM" : kind === "mpim" ? "grupo" : `#${await channelName(account, token, channel)}`;
   }
 
   const placeChannel = (account: Account, place: Place) =>
@@ -440,6 +472,65 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       return out;
     },
 
+    /**
+     * Your own messages. Choice: ONE search.messages call (`from:<@me>`, newest first, max 50 per pass)
+     * instead of re-reading every DM or thread, so it costs one request regardless of conversations. It covers
+     * DMs, group DMs and channels; channel messages count only when they mention someone (<@U…>).
+     * Trade-offs: needs search:read (without it we return nothing instead of failing) and Slack's search
+     * index lags a few seconds. The cursor is the newest ts seen.
+     */
+    async sentByMe(account, since) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const from = since.value ?? fmtTs(Date.now() / 1000 - DAY);
+      let s: Json = {};
+      try {
+        s = await call(token, "search.messages", { query: `from:<@${account.me}>`, sort: "timestamp", sort_dir: "desc", count: MAX_PER_PLACE });
+      } catch (e) {
+        if (!String((e as Error).message).startsWith("Falta un permiso")) throw e;
+      }
+      const matches = ((s.messages?.matches ?? []) as Json[])
+        .filter((m) => m.ts && Number(m.ts) > Number(from) && m.channel?.id && m.user === account.me && !m.bot_id && m.subtype !== "bot_message")
+        .sort((a, b) => Number(a.ts) - Number(b.ts));
+      const messages: SentMessage[] = [];
+      let latest = since.value;
+      for (const m of matches) {
+        if (!latest || Number(m.ts) > Number(latest)) latest = m.ts;
+        const channel = String(m.channel.id);
+        const kind: SentMessage["kind"] = m.channel.is_im ? "dm" : m.channel.is_mpim ? "mpim" : "thread";
+        const raw = String(m.text ?? "");
+        const others = [...raw.matchAll(MENTION_RE)].filter((x) => x[1] !== account.me);
+        if (kind === "thread" && !others.length) continue;
+        let threadTs: string | undefined;
+        try {
+          threadTs = new URL(String(m.permalink)).searchParams.get("thread_ts") ?? undefined;
+        } catch {
+          /* no permalink */
+        }
+        const msg = await toMessage(account, token, info, channel, { ...m, thread_ts: threadTs }, m.permalink || undefined);
+        messages.push({ ...msg, kind, who: await recipients(account, token, channel, kind, raw) });
+      }
+      return { messages, cursor: { value: latest ?? null } };
+    },
+
+    /** First human message by someone else after `message` in the same DM (history) or thread (replies). */
+    async answers(account, message) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const i = message.threadKey.indexOf(":");
+      const channel = message.threadKey.slice(0, i);
+      const threadTs = message.threadKey.slice(i + 1);
+      const ts = message.id.slice(message.id.lastIndexOf(":") + 1);
+      const inDm = message.where === "DM" || message.where === "grupo";
+      const j = inDm
+        ? await call(token, "conversations.history", { channel, oldest: ts, inclusive: false, limit: 30 })
+        : await call(token, "conversations.replies", { channel, ts: threadTs, oldest: ts, inclusive: false, limit: 50 });
+      const first = ((j.messages ?? []) as Json[])
+        .filter((m) => Number(m.ts) > Number(ts) && isHuman(m, account.me))
+        .sort((a, b) => Number(a.ts) - Number(b.ts))[0];
+      return first ? toMessage(account, token, info, channel, first) : null;
+    },
+
     async resolveText(account, text) {
       return resolveText(account, await tokenFor(account), text);
     },
@@ -450,7 +541,15 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const channel = inReplyTo.threadKey.slice(0, i);
       const threadTs = inReplyTo.threadKey.slice(i + 1);
       const known = text.includes("@") ? await knownUsers(account, token, channel, threadTs) : [];
-      await call(token, "chat.postMessage", { channel, thread_ts: threadTs, text: toSlackMentions(text, known) });
+      const j = await call(token, "chat.postMessage", { channel, thread_ts: threadTs, text: toSlackMentions(text, known) });
+      if (!j.ts) return;
+      const info = await authInfo(account, token);
+      // Returned so the core can follow this message if it asks something (no extra Slack call: labels come from the cache).
+      return {
+        id: `${account.id}:${channel}:${j.ts}`, accountId: account.id, placeId: `${account.id}:${channel}`, author: account.me ?? account.name, text,
+        where: wheres.get(`${account.id}:${channel}`) ?? inReplyTo.where, at: tsToIso(String(j.ts)),
+        url: permalink(info, channel, String(j.ts), threadTs), threadKey: `${channel}:${threadTs}`,
+      } satisfies Message;
     },
   };
 }

@@ -13,7 +13,8 @@ import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./message
 import type { Account, Item, Message, Monitor, Place } from "./model";
 import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
-import { buildQueue, buildResolved, buildSnoozed } from "./queue";
+import { addBusinessHours } from "./business-hours";
+import { buildQueue, buildResolved, buildSnoozed, buildWaiting } from "./queue";
 import type { Store } from "./store";
 import { Sync } from "./sync";
 
@@ -173,6 +174,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     return saved && store.get("space", saved) ? saved : (store.list("space").sort((a, b) => a.order - b.order)[0]?.id ?? "");
   }
 
+  const followUpHours = (spaceId: string) => engine.followUpHours(spaceId);
+
   /** Everything the UI needs, scoped to the active space only. */
   async function state(): Promise<AppState> {
     const spaceId = activeSpaceId();
@@ -209,6 +212,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       spaces: spaces.map(({ id, name, letter, color }): SpaceView => ({ id, name, letter, color })),
       activeSpaceId: spaceId,
       queue: buildQueue(items),
+      waiting: buildWaiting(items),
+      followUpHours: followUpHours(spaceId),
       snoozed: buildSnoozed(items),
       resolved: buildResolved(items),
       monitors,
@@ -380,6 +385,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (b.notifications !== undefined) {
         if (typeof b.notifications !== "boolean") throw bad("invalid notifications");
         notices.setEnabled(b.notifications);
+      }
+      if (b.followUpHours !== undefined) {
+        const h = b.followUpHours;
+        if (typeof h !== "number" || !Number.isInteger(h) || h < 1 || h > 240) throw bad("invalid followUpHours");
+        const sp = activeSpaceId();
+        if (!sp) throw bad("no active space");
+        engine.setFollowUpHours(sp, h);
       }
       return json(await state());
     }
@@ -703,12 +715,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (!connector.sendReply) throw bad("connector cannot send replies");
       if (item.repliedAt || sending.has(item.id)) throw new HttpError(409, "already replied");
       sending.add(item.id);
+      let sent: Message | void;
       try {
         // Never retried automatically: if this fails the user decides whether to click again.
-        await connectorCall(() => connector.sendReply!(account, message, text));
+        sent = await connectorCall(() => connector.sendReply!(account, message, text));
       } finally {
         sending.delete(item.id);
       }
+      // If what you sent asks something, follow it (reads only; never blocks or fails the reply).
+      if (sent) void engine.trackReply(account, item, sent).catch(() => {});
       return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), closedAt: new Date().toISOString(), state: "done" }));
     }
 
@@ -718,6 +733,12 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const action = b.action;
       switch (action) {
         case "done": return json(store.update("item", item.id, { state: "done", closedAt: new Date().toISOString() }));
+        case "stopWaiting": return json(store.update("item", item.id, { state: "done", closedAt: new Date().toISOString() }));
+        case "keepWaiting": {
+          if (!item.followUp) throw bad("item is not a follow-up");
+          const dueAt = addBusinessHours(new Date(), engine.followUpHours(item.spaceId)).toISOString();
+          return json(store.update("item", item.id, { state: "waiting", snoozedUntil: null, closedAt: null, followUp: { ...item.followUp, status: "esperando", dueAt } }));
+        }
         case "reopen": return json(store.update("item", item.id, { state: "open", snoozedUntil: null, closedAt: null }));
         case "snooze": {
           const until = str(b, "until", 40, true) ?? null;

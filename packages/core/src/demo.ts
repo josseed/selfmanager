@@ -179,6 +179,24 @@ export function seedDemo(store: Store, now = new Date()) {
       title: "Pagar la matrícula del gimnasio", excerpt: "Recordatorio de pago.", waitingSince: ago(now, 900), asksSomething: false,
     },
   ];
+  const asked = (id: string, who: string, title: string, text: string, sentMin: number, status: "esperando" | "respondio" | "vencido", extra: Partial<Item> = {}): Item => ({
+    ...base, id, origin: "outgoing", state: status === "esperando" ? "waiting" : "open", source: "Slack · DM", title, excerpt: text,
+    waitingSince: ago(now, sentMin), asksSomething: false,
+    message: { id: `acc-slack:D${id}:1`, accountId: slack.id, placeId: null, author: "Yo", text, at: ago(now, sentMin), url: "", threadKey: `D${id}:1`, where: "DM" },
+    followUp: { kind: "dm", who, sentText: text, sentAt: ago(now, sentMin), dueAt: ago(now, status === "vencido" ? 60 : -600), status },
+    ...extra,
+  });
+  items.push(
+    asked("i-out-pr", "Lucas", "Revisar el PR de SISE", "Lucas, ¿puedes revisar el PR de SISE hoy?", 180, "esperando"),
+    asked("i-out-fecha", "Ana", "Confirmar la fecha de la demo", "Ana, ¿me confirmas la fecha de la demo?", 400, "respondio", {
+      waitingSince: ago(now, 15),
+      followUp: {
+        kind: "dm", who: "Ana", sentText: "Ana, ¿me confirmas la fecha de la demo?", sentAt: ago(now, 400), dueAt: ago(now, -600), status: "respondio",
+        reply: { id: "acc-slack:Di-out-fecha:2", accountId: slack.id, placeId: null, author: "Ana", text: "Sí, es el jueves a las 10.", at: ago(now, 15), url: "", threadKey: "Di-out-fecha:2", where: "DM" },
+      },
+    }),
+    asked("i-out-deploy", "Marcos", "Avisar cuando esté el deploy", "Marcos, ¿me avisas cuando esté el deploy en staging?", 3000, "vencido"),
+  );
   items.push({
     ...base, id: "analysis-s8", origin: "agent", source: "T3 · análisis", title: "Sesión olvidada: Revisar logs de reembolsos",
     excerpt: "Quedó una pista sin investigar en los reembolsos. · Siguiente paso: Abrir el PR de fix/reembolsos y probar el caso de 0 centavos.",
