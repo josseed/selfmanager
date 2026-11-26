@@ -62,6 +62,7 @@ function slackError(method: string, j: Json): Error {
 
 const tsToIso = (ts: string) => new Date(Number(ts) * 1000).toISOString();
 const fmtTs = (n: number) => n.toFixed(6);
+const messageTs = (m: Message) => Number(m.id.slice(m.id.lastIndexOf(":") + 1));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 function parseCursor(c: Cursor): Record<string, string> {
@@ -227,7 +228,9 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     const kept = raw.filter((m) => isHuman(m, account.me)).sort((a, b) => Number(a.ts) - Number(b.ts));
     const messages: Message[] = [];
     for (const m of kept) messages.push(await toMessage(account, token, info, channel, m));
-    return { messages, latest };
+    // Last top-level message of the user here: in a DM, anything before it is already answered.
+    const mine = raw.filter((m) => !!account.me && m.user === account.me && !m.thread_ts).reduce<string | undefined>((a, m) => (!a || Number(m.ts) > Number(a) ? m.ts : a), undefined);
+    return { messages, latest, mine };
   }
 
   /**
@@ -408,30 +411,45 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
         if (!SKIPPABLE_CODES.has(codeOf(e)) && codeOf(e) !== "ratelimited") throw e;
       }
 
-      // Conversations that can have news, most recent first. Fields (all optional in Slack's payload):
-      // is_open (closed → skip), updated (ms), latest.ts, priority.
+      // Slack's `updated` tracks the conversation's metadata, not its last message, so it can't tell which
+      // DMs have news (a DM with fresh messages may say "updated 6 days ago"). Instead:
+      // 1) hot: DMs where search finds messages newer than their cursor, visited first every pass;
+      // 2) the rest in round-robin (most recently updated first) with what's left of the cap, as a net
+      //    for search lag and group DMs search doesn't cover.
       const dayAgo = Date.now() / 1000 - DAY;
       const recency = (c: Json) => Math.max(Number(c.updated) / 1000 || 0, Number(c.latest?.ts) || 0);
-      const cands = convs
-        .filter((c) => c.id && !c.is_user_deleted && c.is_open !== false && !c.is_archived)
-        .filter((c) => {
-          const rec = recency(c);
-          return !rec || rec > Number(cur[c.id] ?? dayAgo);
-        })
+      const open = convs.filter((c) => c.id && !c.is_user_deleted && c.is_open !== false && !c.is_archived);
+      const byId = new Map(open.map((c) => [String(c.id), c]));
+      const hot = new Set<string>();
+      try {
+        const d = await call(token, "search.messages", { query: "is:dm", sort: "timestamp", sort_dir: "desc", count: MAX_PER_PLACE });
+        for (const m of (d.messages?.matches ?? []) as Json[]) {
+          const id = String(m.channel?.id ?? "");
+          if (byId.has(id) && Number(m.ts) > Number(cur[id] ?? dayAgo)) hot.add(id);
+        }
+      } catch (e) {
+        if (codeOf(e) === "ratelimited" || String((e as Error).message).startsWith("Falta un permiso")) {
+          /* fall back to round-robin only */
+        } else if (!SKIPPABLE_CODES.has(codeOf(e))) throw e;
+      }
+      const cands = open
+        .filter((c) => !hot.has(String(c.id)))
         .sort((a, b) => recency(b) - recency(a) || (Number(b.priority) || 0) - (Number(a.priority) || 0) || String(a.id).localeCompare(String(b.id)));
       const start = cands.findIndex((c) => c.id === cur[RR_KEY]) + 1; // not found → 0
-      const order = [...cands.slice(start), ...cands.slice(0, start)].slice(0, DM_CAP);
+      const rr = [...cands.slice(start), ...cands.slice(0, start)];
+      const order = [...[...hot].map((id) => byId.get(id)!), ...rr].slice(0, Math.max(DM_CAP, hot.size));
       for (const c of order) {
         try {
           const r = await historySince(account, token, info, c.id, cur[c.id], DM_MAX_WAIT);
-          for (const m of r.messages) seen.set(m.id, m);
+          // Messages you already answered in this DM don't wait on you.
+          for (const m of r.messages) if (!r.mine || messageTs(m) > Number(r.mine)) seen.set(m.id, m);
           if (r.latest) next[c.id] = r.latest;
         } catch (e) {
           const code = codeOf(e);
           if (code === "ratelimited") break; // keep what we have; resume at this conversation next time
           if (!SKIPPABLE_CODES.has(code)) throw e; // auth and unknown errors fail the call
         }
-        next[RR_KEY] = c.id;
+        if (!hot.has(String(c.id))) next[RR_KEY] = c.id;
       }
 
       const mentionsFrom = cur[MENTIONS_KEY] ?? fmtTs(Date.now() / 1000 - DAY);

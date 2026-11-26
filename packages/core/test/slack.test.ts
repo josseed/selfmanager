@@ -237,7 +237,7 @@ describe("slack connector", () => {
     const r = await s.slack.directToMe(account, { value: null });
     expect(r.messages.map((m) => m.text)).toEqual(["dm", "hey <@UME>", "dm que también menciona <@UME>"]);
     expect(new Set(r.messages.map((m) => m.id)).size).toBe(3);
-    expect(s.reqs.find((x) => x.method === "search.messages")!.params.query).toBe("<@UME>");
+    expect(s.reqs.filter((x) => x.method === "search.messages").map((x) => x.params.query)).toEqual(["is:dm", "<@UME>"]);
     const cur = JSON.parse(r.cursor.value!);
     expect(cur.D1).toBe(tDup);
     expect(cur._mentions).toBe(tOwn);
@@ -268,7 +268,7 @@ describe("slack connector", () => {
       expect(cur.D00).toBeDefined();
     });
 
-    test("ignora conversaciones cerradas (is_open=false) y sin novedades (updated viejo)", async () => {
+    test("ignora cerradas (is_open=false); las de updated viejo igual se visitan, después", async () => {
       const s = setup({
         "conversations.list": () => ({
           ok: true,
@@ -283,7 +283,52 @@ describe("slack connector", () => {
       });
       withToken(s);
       await s.slack.directToMe(account, { value: null });
-      expect(s.reqs.filter((x) => x.method === "conversations.history").map((x) => x.params.channel)).toEqual(["DNEW"]);
+      expect(s.reqs.filter((x) => x.method === "conversations.history").map((x) => x.params.channel)).toEqual(["DNEW", "DOLD"]);
+    });
+
+    test("en un DM, lo que ya respondiste no se devuelve", async () => {
+      const a = ts(300), mine = ts(200), b = ts(100);
+      const s = setup({
+        "conversations.list": () => convList(1),
+        "conversations.history": () => ({
+          ok: true,
+          messages: [
+            { ts: b, user: "UALICE", text: "nueva" },
+            { ts: mine, user: "UME", text: "respuesta mía" },
+            { ts: a, user: "UALICE", text: "ya respondida" },
+          ],
+        }),
+        ...noSearch,
+      });
+      withToken(s);
+      const r = await s.slack.directToMe(account, { value: null });
+      expect(r.messages.map((m) => m.text)).toEqual(["nueva"]);
+      expect(JSON.parse(r.cursor.value!).D00).toBe(b);
+    });
+
+    test("DM con mensajes nuevos según search va primero aunque su updated sea viejo", async () => {
+      const t = ts(60);
+      const s = setup({
+        "conversations.list": () => convList(40, { updated: Date.now() - 6 * 86400_000 }),
+        "conversations.history": (p) => ({ ok: true, messages: p.channel === "D37" ? [{ ts: t, user: "UALICE", text: "¿me ayudas?" }] : [] }),
+        "search.messages": (p) => ({
+          ok: true,
+          messages: { matches: p.query === "is:dm" ? [{ ts: t, user: "UALICE", channel: { id: "D37" } }] : [] },
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.directToMe(account, { value: JSON.stringify({ _rr: "D02" }) });
+      expect(r.messages.map((m) => m.text)).toEqual(["¿me ayudas?"]);
+      const hist = s.reqs.filter((x) => x.method === "conversations.history").map((x) => x.params.channel);
+      expect(hist[0]).toBe("D37");
+      expect(hist.length).toBeLessThanOrEqual(15);
+      // el round-robin sigue desde donde iba, sin contar el DM caliente
+      expect(hist[1]).toBe("D03");
+      expect(JSON.parse(r.cursor.value!)._rr).not.toBe("D37");
+      // con el cursor al día, la siguiente vuelta ya no lo trata como caliente
+      s.reqs.length = 0;
+      const r2 = await s.slack.directToMe(account, r.cursor);
+      expect(r2.messages).toHaveLength(0);
     });
 
     test("ratelimited a mitad del bucle devuelve parcial y la siguiente vuelta continúa", async () => {
@@ -300,7 +345,7 @@ describe("slack connector", () => {
       withToken(s);
       const r1 = await s.slack.directToMe(account, { value: null });
       expect(r1.messages.map((m) => m.text).sort()).toEqual(["D00", "D01", "D02"]);
-      expect(s.reqs.filter((x) => x.method === "search.messages")).toHaveLength(1);
+      expect(s.reqs.filter((x) => x.method === "search.messages" && x.params.query === "<@UME>")).toHaveLength(1);
       limited = false;
       s.reqs.length = 0;
       const r2 = await s.slack.directToMe(account, r1.cursor);
