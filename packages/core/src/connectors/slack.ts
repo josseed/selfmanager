@@ -10,6 +10,7 @@ const API = "https://slack.com/api/";
 const DAY = 86400;
 const MAX_PER_PLACE = 50;
 const THREAD_MAX = 20;
+const THREAD_MAX_PAGES = 20;
 const MAX_PAGES = 20;
 const MENTIONS_KEY = "_mentions";
 const RR_KEY = "_rr"; // last DM conversation visited (round-robin position)
@@ -398,8 +399,21 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const channel = message.threadKey.slice(0, i);
       const threadTs = message.threadKey.slice(i + 1);
       const ts = message.id.slice(message.id.lastIndexOf(":") + 1);
-      const j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200 });
-      let raw: Json[] = (j.messages ?? []) as Json[];
+      // Slack pages replies oldest-first (and may cap each page well below `limit`): follow the cursor to reach the newest.
+      let raw: Json[] = [];
+      let cursor: string | undefined;
+      for (let page = 0; page < THREAD_MAX_PAGES; page++) {
+        let j: Json;
+        try {
+          j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200, cursor });
+        } catch (e) {
+          if (page > 0 && e instanceof SlackApiError && e.code === "ratelimited") break; // keep what we have
+          throw e;
+        }
+        raw.push(...((j.messages ?? []) as Json[]));
+        cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
+        if (!cursor) break;
+      }
       if (raw.length <= 1) {
         // Not a thread: ~10 messages around it (7 up to and including it, 3 after).
         const before = await call(token, "conversations.history", { channel, latest: ts, inclusive: true, limit: 7 });
@@ -410,7 +424,17 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       }
       raw = raw.filter((m) => !m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share");
       raw.sort((a, b) => Number(a.ts) - Number(b.ts));
-      if (raw.length > THREAD_MAX) raw = [raw[0], ...raw.slice(-(THREAD_MAX - 1))];
+      raw = raw.filter((m, i) => raw.findIndex((n) => n.ts === m.ts) === i);
+      if (raw.length > THREAD_MAX) {
+        // Root + latest, but never drop the message the user is looking at.
+        const focus = raw.find((m) => m.ts === ts);
+        const keep = new Set<Json>([raw[0], ...raw.slice(-(THREAD_MAX - 1))]);
+        if (focus && !keep.has(focus)) {
+          keep.delete(raw[raw.length - (THREAD_MAX - 1)]);
+          keep.add(focus);
+        }
+        raw = raw.filter((m) => keep.has(m));
+      }
       const out: Message[] = [];
       for (const m of raw) out.push(await toMessage(account, token, info, channel, m));
       return out;

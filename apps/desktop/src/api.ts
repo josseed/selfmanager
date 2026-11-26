@@ -33,6 +33,7 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
   const { url, token } = await endpoint;
   const res = await fetch(url + path, {
     method: init?.method ?? "GET",
+    cache: "no-store",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
     body: init?.body === undefined ? undefined : JSON.stringify(init.body),
   });

@@ -346,7 +346,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const item = activeItem(seg[1]);
       const { message, account, connector } = itemMessage(item);
       const got = await connectorCall(() => connector.thread(account, message));
-      const messages = got.some((m) => m.id === message.id) ? got : [...got, message];
+      const messages = got.some((m) => m.id === message.id)
+        ? got
+        : [...got, message].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       return json({ messages, focusId: message.id } satisfies ThreadRes);
     }
     if (req.method === "GET" && pathname === "/agents/map") return json(topics.map(activeSpaceId()));

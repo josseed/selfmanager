@@ -338,6 +338,49 @@ describe("slack connector", () => {
     expect(s.reqs.find((x) => x.method === "conversations.replies")!.params).toMatchObject({ channel: "C1", ts: "1700000001.000000" });
   });
 
+  test("thread sigue la paginación de conversations.replies hasta el final", async () => {
+    const s = setup({
+      "conversations.replies": (p) =>
+        p.cursor === "CUR2"
+          ? { ok: true, messages: [{ ts: "1700000003.000000", user: "UBOB", text: "tres" }] }
+          : {
+              ok: true,
+              has_more: true,
+              response_metadata: { next_cursor: "CUR2" },
+              messages: [
+                { ts: "1700000001.000000", user: "UALICE", text: "uno", thread_ts: "1700000001.000000" },
+                { ts: "1700000002.000000", user: "UME", text: "dos", thread_ts: "1700000001.000000" },
+              ],
+            },
+    });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000001.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+    const r = await s.slack.thread(account, msg);
+    expect(r.map((m) => m.text)).toEqual(["uno", "dos", "tres"]);
+    const calls = s.reqs.filter((x) => x.method === "conversations.replies");
+    expect(calls).toHaveLength(2);
+    expect(calls[1].params).toMatchObject({ cursor: "CUR2" });
+  });
+
+  test("thread conserva el mensaje enfocado aunque el recorte lo descartaría", async () => {
+    const messages = Array.from({ length: 30 }, (_, i) => ({
+      ts: `${1700000001 + i}.000000`,
+      user: "UBOB",
+      text: `m${i}`,
+      thread_ts: "1700000001.000000",
+    }));
+    const s = setup({ "conversations.replies": () => ({ ok: true, messages }) });
+    withToken(s);
+    const msg = { id: "acc1:C1:1700000006.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+    const r = await s.slack.thread(account, msg);
+    const texts = r.map((m) => m.text);
+    expect(r.length).toBeLessThanOrEqual(20);
+    expect(texts[0]).toBe("m0");
+    expect(texts).toContain("m5");
+    expect(texts[texts.length - 1]).toBe("m29");
+    expect(texts).toEqual([...texts].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1))));
+  });
+
   test("thread de un mensaje suelto usa el historial reciente", async () => {
     const s = setup({
       "conversations.replies": () => ({ ok: true, messages: [{ ts: "1700000003.000000", user: "UBOB", text: "tres" }] }),
