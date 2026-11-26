@@ -1,14 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import type { SessionCard, TopicView } from "@/api";
-import { liveState, newestUpdate, sectionSessions, splitTopics } from "./topics";
+import type { SessionCard } from "@/api";
+import { liveState, newestUpdate, sectionSessions } from "./topics";
 
 const card = (id: string, status: SessionCard["status"], verdict?: NonNullable<SessionCard["analysis"]>["verdict"], dismissed = false, updatedAt = "2026-01-01T00:00:00Z"): SessionCard => ({
   id, title: id, status, summary: "", projectId: "p", projectName: "p", updatedAt, url: "https://x", manual: false,
   analysis: verdict ? { verdict, reason: "", evidence: "", nextStep: "", analyzedAt: updatedAt, url: "https://a", dismissed } : null,
-});
-const topic = (id: string, counts: TopicView["counts"], olvidadas = 0, pinned = false): TopicView => ({
-  id, name: id, summary: "", pinned, x: 0, y: 0, sessions: [], counts, analysisSummary: null, analyzedAt: null,
-  flags: { olvidadas, innecesarias: 0 }, analyzing: null, queued: false,
 });
 
 describe("sectionSessions", () => {
@@ -22,14 +18,6 @@ describe("sectionSessions", () => {
     ]);
   });
   test("empty input", () => expect(sectionSessions([])).toEqual([]));
-});
-
-describe("splitTopics", () => {
-  test("active by status or olvidadas, pinned first", () => {
-    const r = splitTopics([topic("q", { done: 2 }), topic("w", { working: 1 }), topic("o", { done: 1 }, 2), topic("p", { waiting: 1 }, 0, true)]);
-    expect(r.active.map((t) => t.id)).toEqual(["p", "w", "o"]);
-    expect(r.quiet.map((t) => t.id)).toEqual(["q"]);
-  });
 });
 
 describe("liveState", () => {
