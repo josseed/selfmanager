@@ -8,6 +8,7 @@ import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeR
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
+import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
 import { buildQueue, buildResolved, buildSnoozed } from "./queue";
 import type { Store } from "./store";
@@ -62,6 +63,8 @@ export interface AppOptions {
   messageInterval?: number;
   /** Wait (ms) after the sync sees changed sessions before the automatic topic run. Default 20 s. */
   topicDebounce?: number;
+  /** Runs /usr/bin/open (tests pass a fake). */
+  openRunner?: OpenRunner;
 }
 
 const PLACE_KINDS = new Set<string>(["channel", "inbox", "label", "filter", "dm"]);
@@ -92,7 +95,7 @@ function parseChoice(raw: string | null): AiChoice | null {
   return null;
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce }: AppOptions) {
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
@@ -451,6 +454,18 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       else if (p.spaceId === space) store.update("agentProject", p.id, { spaceId: null });
       else throw notFound();
       return json(await state());
+    }
+
+    if (pathname === "/open") {
+      const b = await readBody();
+      const ok = await handleOpen(typeof b.url === "string" ? b.url : "", {
+        accounts: () => store.list("account"),
+        save: (a) => store.put("account", a),
+        workspace: async (a) => (await registry.get(a.kind)?.workspace?.(a)) ?? null,
+        run: openRunner,
+      });
+      if (!ok) throw bad("only https links can be opened");
+      return json({ ok: true });
     }
 
     if (pathname === "/accounts") {
