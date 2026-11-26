@@ -39,6 +39,7 @@ const ai: AI = {
   brief: async () => "",
   digest: async () => [],
   cluster: async () => ({ topics: [] }),
+  areas: async () => ({ areas: [] }),
 };
 const host: AiHost = {
   providers: async () => [{ provider: "claude", displayName: "Claude Code", installed: true, version: "1", accounts: [{ account: "/h/.claude", label: "x", loggedIn: true }] }],

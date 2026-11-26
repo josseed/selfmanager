@@ -6,6 +6,9 @@ import type { Item, Message, Verdict } from "../model";
 import { AIError } from "./cli";
 import {
   AGENT_SYSTEM,
+  AREAS_SCHEMA,
+  AREAS_SYSTEM,
+  AREAS_TASK,
   BRIEF_SYSTEM,
   CLUSTER_SCHEMA,
   CLUSTER_SYSTEM,
@@ -25,7 +28,7 @@ import {
   messageBlock,
   messagesBlock,
 } from "./prompts";
-import type { AI, BriefInput, Classification, ClusterInput, ClusterOutput, DigestInput, DigestOutput, ProjectBriefText } from "./types";
+import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ClusterOutput, DigestInput, DigestOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -75,6 +78,7 @@ const DIGEST_TIMEOUT_MS = 90_000;
 const CLUSTER_TIMEOUT_MS = 180_000;
 const MAX_BRIEF = 3000;
 const MAX_TOPIC_NAME = 80;
+const MAX_AREA_NAME = 40;
 const MAX_TOPIC_SUMMARY = 300;
 const MAX_TITLE = 90;
 const MAX_DRAFT = 4000;
@@ -328,5 +332,38 @@ export function createAI(rawBackend: Backend): AI {
     return { topics };
   }
 
-  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster };
+  async function areas(input: AreasInput): Promise<AreasOutput> {
+    const topicsBlock = input.topics
+      .map((t) => `<tema id="${esc(t.id)}" sesiones="${t.sessions}">\n<nombre>${esc(t.name)}</nombre>\n<resumen>${esc(t.summary)}</resumen>\n</tema>`)
+      .join("\n");
+    const areasBlock = input.areas
+      .map((a) => `<area id="${esc(a.id)}" fijada="${a.pinned}" nombre-del-usuario="${a.nameByUser}">\n<nombre>${esc(a.name)}</nombre>\n</area>`)
+      .join("\n");
+    const fixedBlock = input.fixed.map((f) => `<fijo tema="${esc(f.topicId)}" area="${esc(f.areaId)}" />`).join("\n");
+    const text = await backend.run({
+      tier: "smart",
+      system: AREAS_SYSTEM,
+      user: `${briefsBlock(input.briefs)}\n\n<temas>\n${topicsBlock}\n</temas>\n\n<areas-actuales>\n${areasBlock}\n</areas-actuales>\n\n<fijos>\n${fixedBlock}\n</fijos>\n\n${AREAS_TASK}`,
+      schema: AREAS_SCHEMA,
+      timeoutMs: CLUSTER_TIMEOUT_MS,
+    });
+    const knownTopics = new Set(input.topics.map((t) => t.id));
+    const knownAreas = new Set(input.areas.map((a) => a.id));
+    const raw = parseJson(text).areas;
+    const areas: AreasOutput["areas"] = [];
+    const usedIds = new Set<string>();
+    for (const a of Array.isArray(raw) ? raw : []) {
+      if (!a || typeof a !== "object") continue;
+      const o = a as Record<string, unknown>;
+      const name = flat(o.name, MAX_AREA_NAME);
+      if (!name) continue;
+      const id = typeof o.id === "string" && knownAreas.has(o.id) && !usedIds.has(o.id) ? o.id : "";
+      if (id) usedIds.add(id);
+      const ids = (Array.isArray(o.topicIds) ? o.topicIds : []).filter((t): t is string => typeof t === "string" && knownTopics.has(t));
+      areas.push({ id, name, topicIds: [...new Set(ids)] });
+    }
+    return { areas };
+  }
+
+  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas };
 }

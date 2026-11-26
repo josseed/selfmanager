@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { Account, AgentProject, AgentSession, AnalysisRun, Item, Monitor, Place, ProjectBrief, SessionAnalysis, SessionDigest, SessionTopic, Space, Topic } from "./model";
+import type { Account, Area, AgentProject, AgentSession, AnalysisRun, Item, Monitor, Place, ProjectBrief, SessionAnalysis, SessionDigest, SessionTopic, Space, Topic } from "./model";
 
 type Kinds = {
   space: Space;
@@ -14,6 +14,7 @@ type Kinds = {
   projectBrief: ProjectBrief;
   sessionDigest: SessionDigest;
   topic: Topic;
+  area: Area;
   sessionTopic: SessionTopic;
   sessionAnalysis: SessionAnalysis;
   analysisRun: AnalysisRun;
