@@ -1,0 +1,37 @@
+/* Agentes: tinted area panels (inline --h plus tint vars from lib/areas.ts). */
+.area-panel {
+  --a-bg1: var(--a-bg1-l); --a-bg2: var(--a-bg2-l); --a-border: var(--a-border-l);
+  --a-title: var(--a-title-l); --a-dot: var(--a-dot-l); --a-card: rgba(255, 255, 255, 0.7); --a-card-border: var(--a-cardb-l);
+  border-radius: 12px; padding: 10px 10px 12px;
+  border: 1px solid var(--a-border);
+  background: linear-gradient(160deg, var(--a-bg1), var(--a-bg2) 70%);
+}
+.dark .area-panel {
+  --a-bg1: var(--a-bg1-d); --a-bg2: var(--a-bg2-d); --a-border: var(--a-border-d);
+  --a-title: var(--a-title-d); --a-dot: var(--a-dot-d); --a-card: rgba(10, 10, 14, 0.55); --a-card-border: var(--a-cardb-d);
+}
+.area-card {
+  position: relative; background: var(--a-card); border: 1px solid var(--a-card-border);
+  transition: transform 0.12s, border-color 0.12s;
+}
+.area-card:hover { transform: translateY(-1px); border-color: color-mix(in oklab, var(--h) 60%, transparent); }
+.area-card.attn {
+  border-color: color-mix(in oklab, var(--urgent) 70%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in oklab, var(--urgent) 25%, transparent), 0 0 18px -6px var(--urgent);
+}
+.area-dot { background: var(--a-dot); }
+.area-dot.w { background: var(--info); box-shadow: 0 0 6px var(--info); }
+.area-dot.q { background: var(--urgent); }
+.area-card.live::after {
+  content: ""; position: absolute; top: 7px; right: 8px; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--info); animation: area-pulse 1.6s infinite;
+}
+@keyframes area-pulse {
+  0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--info) 60%, transparent); }
+  100% { box-shadow: 0 0 0 8px transparent; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .area-card.live::after { animation: none; }
+  .area-card { transition: none; }
+  .area-card:hover { transform: none; }
+}

@@ -1,7 +1,7 @@
 import { openExternal } from "@/lib/open";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import type { SessionCard, TopicView } from "@/api";
+import type { AreaView, SessionCard, TopicView } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/field";
@@ -11,12 +11,15 @@ import { SessionRow } from "./SessionRow";
 
 export const UNSORTED_ID = "unsorted";
 
-type Modal = null | "rename" | "merge" | { move: SessionCard };
+type Modal = null | "rename" | "merge" | "area" | { move: SessionCard };
 
 const optionCls = "flex w-full cursor-pointer items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-[13px] hover:bg-accent";
 
-export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRename, onPin, onMerge, onDismiss, onMove }: {
+export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAnalyze, onRename, onPin, onMerge, onDismiss, onMove, onMoveArea }: {
   topic: TopicView;
+  /** Area of the topic (null = Otros / Sin tema). */
+  area: AreaView | null;
+  areas: AreaView[];
   /** Other real topics (merge / move targets). */
   others: TopicView[];
   unsorted?: boolean;
@@ -28,6 +31,7 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
   onMerge: (into: string) => void;
   onDismiss: (id: string, dismissed: boolean) => void;
   onMove: (id: string, topicId: string | null) => void;
+  onMoveArea: (areaId: string | null) => void;
 }) {
   const [modal, setModal] = useState<Modal>(null);
   const [name, setName] = useState(topic.name);
@@ -63,9 +67,17 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
   const text = topic.analysisSummary || topic.summary;
   return (
     <>
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-6">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-6" style={area ? { borderTop: `2px solid ${area.color}` } : undefined}>
         <button type="button" onClick={onBack} className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground">Agentes</button>
         <ChevronRight className="size-3 text-muted-foreground" />
+        {area && (
+          <>
+            <span className="flex shrink-0 items-center gap-1.5 text-[13px] text-muted-foreground">
+              <i className="size-2 rounded-full" style={{ background: area.color }} />{area.name}
+            </span>
+            <ChevronRight className="size-3 text-muted-foreground" />
+          </>
+        )}
         <h1 className="min-w-0 truncate text-[13px] font-medium">{topic.name}</h1>
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {note && <span className={`max-w-[360px] truncate text-[11px] ${note.tone === "urgent" ? "text-urgent" : "text-info"}`} title={note.text}>{note.text}</span>}
@@ -88,6 +100,7 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
               <Button variant="outline" size="xs" onClick={() => { setName(topic.name); setModal("rename"); }}>Renombrar</Button>
               <Button variant="outline" size="xs" onClick={() => onPin(!topic.pinned)}>{topic.pinned ? "Desfijar" : "Fijar"}</Button>
               <Button variant="outline" size="xs" disabled={others.length === 0} onClick={() => setModal("merge")}>Fusionar…</Button>
+              <Button variant="outline" size="xs" onClick={() => setModal("area")}>Mover a área…</Button>
             </>
           )}
         </div>
@@ -159,6 +172,25 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
                 <span className="ml-2 text-xs text-muted-foreground tabular-nums">{o.sessions.length}</span>
               </button>
             ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={modal === "area"} onOpenChange={(o) => !o && setModal(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-sm">Mover a área…</DialogTitle>
+            <DialogDescription>«{topic.name}» pasará al área elegida y la IA ya no lo moverá.</DialogDescription>
+          </DialogHeader>
+          <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+            {areas.map((a) => (
+              <button key={a.id} type="button" disabled={a.id === area?.id} className={`${optionCls} disabled:cursor-default disabled:opacity-50`} onClick={() => { setModal(null); onMoveArea(a.id); }}>
+                <span className="flex min-w-0 items-center gap-2"><i className="size-2 shrink-0 rounded-full" style={{ background: a.color }} /><span className="truncate">{a.name}</span></span>
+              </button>
+            ))}
+            <button type="button" disabled={!area} className={`${optionCls} disabled:cursor-default disabled:opacity-50`} onClick={() => { setModal(null); onMoveArea(null); }}>
+              <span className="text-muted-foreground">Otros</span>
+            </button>
           </div>
         </DialogContent>
       </Dialog>

@@ -3,9 +3,11 @@ import type { AgentMap, AppState, TopicView } from "../api";
 import { mapApi } from "../api";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
-import { TopicTile } from "@/components/agents/TopicTile";
+import { AreaPanel } from "@/components/agents/AreaPanel";
+import { AreaDialog } from "@/components/agents/AreaDialog";
 import { TopicDetail, UNSORTED_ID } from "@/components/agents/TopicDetail";
-import { countsOf, plural, splitTopics } from "@/lib/topics";
+import { countsOf, plural } from "@/lib/topics";
+import { groupByArea } from "@/lib/areas";
 
 const POLL_BUSY_MS = 3000;
 const POLL_IDLE_MS = 30000;
@@ -29,7 +31,7 @@ function unsortedTopic(map: AgentMap): TopicView {
   return {
     id: UNSORTED_ID, name: "Sin tema", summary: "Más antiguas de 30 días o aún sin leer.", pinned: false, x: 0, y: 0,
     sessions: s, counts: countsOf(s), analysisSummary: null, analyzedAt: null,
-    flags: { olvidadas: forgotten, innecesarias: needless },
+    flags: { olvidadas: forgotten, innecesarias: needless }, areaId: null, pulse: 0,
     analyzing: map.unsortedAnalysis?.analyzing ?? null, queued: map.unsortedAnalysis?.queued ?? false,
   };
 }
@@ -39,6 +41,7 @@ export function Agentes({ state }: { state: AppState }) {
   const [map, setMap] = useState<AgentMap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [openTopicId, setOpenTopicId] = useState<string | null>(null);
+  const [editAreaId, setEditAreaId] = useState<string | null>(null);
   const gen = useRef(0);
   const spaceRef = useRef(spaceId);
   spaceRef.current = spaceId;
@@ -63,6 +66,7 @@ export function Agentes({ state }: { state: AppState }) {
     setMap(null);
     setError(null);
     setOpenTopicId(null);
+    setEditAreaId(null);
     void load();
   }, [spaceId, load]);
 
@@ -74,7 +78,8 @@ export function Agentes({ state }: { state: AppState }) {
   }, [busy, load]);
 
   const topics = map?.topics ?? [];
-  const { active, quiet } = useMemo(() => splitTopics(topics), [topics]);
+  const areas = map?.areas ?? [];
+  const { panels, others } = useMemo(() => groupByArea(areas, topics), [areas, topics]);
   const sin = useMemo(() => (map ? unsortedTopic(map) : null), [map]);
 
   const openTopic = openTopicId === UNSORTED_ID ? sin : topics.find((t) => t.id === openTopicId) ?? null;
@@ -83,6 +88,8 @@ export function Agentes({ state }: { state: AppState }) {
     if (map && openTopicId && !openTopic) setOpenTopicId(null);
   }, [map, openTopicId, openTopic]);
 
+  const hasSin = !!sin && sin.sessions.length > 0;
+  const editArea = areas.find((a) => a.id === editAreaId) ?? null;
   const noProjects = state.agents.projects.length === 0;
   const label = map ? progressLabel(map.progress, map.analysis.running) : null;
   const shownError = map?.progress.error ?? map?.analysis.error ?? error;
@@ -93,6 +100,8 @@ export function Agentes({ state }: { state: AppState }) {
       <TopicDetail
         key={openTopic.id}
         topic={openTopic}
+        area={areas.find((a) => a.id === openTopic.areaId) ?? null}
+        areas={areas}
         unsorted={openTopic.id === UNSORTED_ID}
         others={topics.filter((t) => t.id !== openTopic.id)}
         onBack={() => setOpenTopicId(null)}
@@ -102,13 +111,14 @@ export function Agentes({ state }: { state: AppState }) {
         onMerge={(into) => { setOpenTopicId(into); void run(() => mapApi.mergeTopics(openTopic.id, into)); }}
         onDismiss={(id, dismissed) => void run(() => mapApi.dismissSession(id, dismissed))}
         onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
+        onMoveArea={(areaId) => void run(() => mapApi.moveTopicArea(openTopic.id, areaId))}
       />
     );
   }
 
   return (
     <>
-      <PageHeader title="Agentes" meta={map ? `${plural(topics.length, "tema", "temas")} · ${plural(sessionCount, "sesión", "sesiones")}` : undefined}>
+      <PageHeader title="Agentes" meta={map ? `${plural(areas.length, "área", "áreas")} · ${plural(topics.length, "tema", "temas")} · ${plural(sessionCount, "sesión", "sesiones")}` : undefined}>
         {label && (
           <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
             <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />
@@ -131,25 +141,29 @@ export function Agentes({ state }: { state: AppState }) {
             {topics.length === 0 && !state.ai.ready && (
               <p className="mb-2 text-muted-foreground">Elige una IA en Ajustes para ordenar las sesiones por tema.</p>
             )}
-            {active.length > 0 && <Grid title="Activos" topics={active} onOpen={setOpenTopicId} />}
-            {(quiet.length > 0 || (sin && sin.sessions.length > 0)) && (
-              <Grid title="Tranquilos" topics={quiet} onOpen={setOpenTopicId} extra={sin && sin.sessions.length > 0 ? <TopicTile topic={sin} unsorted onOpen={() => setOpenTopicId(UNSORTED_ID)} /> : null} />
+            {(panels.length > 0 || others.length > 0 || hasSin) && (
+              <>
+                <p className="mb-3 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">
+                  <span><i className="mr-1.5 inline-block size-2 rounded-full bg-info" />trabajando ahora</span>
+                  <span><i className="mr-1.5 inline-block size-2 rounded-full bg-urgent" />olvidadas / te espera</span>
+                  <span>tamaño = sesiones · color = área · apagado = sin movimiento hace +7 días</span>
+                </p>
+                <div className="@container">
+                  <div className="grid grid-cols-1 gap-3 @min-[720px]:grid-cols-2">
+                    {panels.filter((p) => p.topics.length > 0 || p.area.pinned).map((p) => (
+                      <AreaPanel key={p.area.id} area={p.area} topics={p.topics} onOpenTopic={setOpenTopicId} onEditArea={() => setEditAreaId(p.area.id)} />
+                    ))}
+                    {(others.length > 0 || hasSin) && (
+                      <AreaPanel area={null} topics={others} extra={hasSin ? sin : null} onOpenTopic={setOpenTopicId} />
+                    )}
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>
       )}
+      <AreaDialog key={editArea?.id ?? "none"} area={editArea} onClose={() => setEditAreaId(null)} onSave={(id, body) => void run(() => mapApi.updateArea(id, body))} />
     </>
-  );
-}
-
-function Grid({ title, topics, onOpen, extra }: { title: string; topics: TopicView[]; onOpen: (id: string) => void; extra?: React.ReactNode }) {
-  return (
-    <section className="mb-3">
-      <h2 className="mb-1.5 px-0.5 text-[11px] text-muted-foreground">{title}</h2>
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-2">
-        {topics.map((t) => <TopicTile key={t.id} topic={t} onOpen={() => onOpen(t.id)} />)}
-        {extra}
-      </div>
-    </section>
   );
 }

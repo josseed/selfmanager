@@ -33,18 +33,6 @@ export function sectionSessions(cards: SessionCard[]): { key: SectionKey; title:
 
 type Counts = Partial<Record<SessionCard["status"], number>>;
 
-/** A topic is "active" when something waits, works, failed, or the analysis found forgotten sessions. */
-export function isActive(t: Pick<TopicView, "counts" | "flags">): boolean {
-  const c = t.counts;
-  return (c.waiting ?? 0) + (c.working ?? 0) + (c.failed ?? 0) > 0 || t.flags.olvidadas > 0;
-}
-
-/** Overview split: active topics and quiet ones; pinned first inside each. Stable. */
-export function splitTopics(topics: TopicView[]): { active: TopicView[]; quiet: TopicView[] } {
-  const sorted = [...topics].sort((a, b) => Number(b.pinned) - Number(a.pinned));
-  return { active: sorted.filter(isActive), quiet: sorted.filter((t) => !isActive(t)) };
-}
-
 export function needsAttention(t: Pick<TopicView, "counts" | "flags">): boolean {
   return (t.counts.waiting ?? 0) > 0 || (t.counts.failed ?? 0) > 0 || t.flags.olvidadas > 0;
 }
