@@ -142,6 +142,16 @@ export interface ConnectAccountReq { kind: string; fields: Record<string, string
 /** POST /accounts/:id/remove — disconnect (deletes its places, monitors keep other sources). */
 export type RemoveAccountReq = Record<string, never>;
 
+/**
+ * POST /accounts/:id/live { appToken } — Slack real time (Socket Mode). The app-level token
+ * (xapp-…, scope connections:write) is validated (prefix + apps.connections.open, 400 with a
+ * Spanish message otherwise), stored in the Keychain as `account:<id>:app` (never SQLite) and the
+ * socket starts. Returns AppState. POST /accounts/:id/live/remove stops it and deletes the token.
+ * AppState.accounts[] of Slack gain runtime-only `live` ("off" | "connecting" | "on" | "error")
+ * and `liveError`. Polling stays as fallback and keeps its interval (not lengthened).
+ */
+export interface LiveAccountReq { appToken: string }
+
 /** GET /accounts/:id/places — live list from the connector, for the monitor source picker. Returns Place[]. */
 
 /**

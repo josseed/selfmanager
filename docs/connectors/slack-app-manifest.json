@@ -15,6 +15,7 @@
         "im:read",
         "mpim:read",
         "users:read",
+        "usergroups:read",
         "search:read",
         "chat:write"
       ]
@@ -22,7 +23,15 @@
   },
   "settings": {
     "org_deploy_enabled": false,
-    "socket_mode_enabled": false,
+    "socket_mode_enabled": true,
+    "event_subscriptions": {
+      "user_events": [
+        "message.im",
+        "message.mpim",
+        "message.channels",
+        "message.groups"
+      ]
+    },
     "token_rotation_enabled": false
   }
 }

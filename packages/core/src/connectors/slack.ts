@@ -531,6 +531,12 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       return first ? toMessage(account, token, info, channel, first) : null;
     },
 
+    async liveMessage(account, event) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      return toMessage(account, token, info, String(event.channel), event);
+    },
+
     async resolveText(account, text) {
       return resolveText(account, await tokenFor(account), text);
     },

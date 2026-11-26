@@ -155,8 +155,32 @@ export class MessageEngine {
     const { store } = this.o;
     const key = directKey(account.id);
     const res = await connector.directToMe(account, loadCursor(store, key));
+    await this.ingestDirect(connector, account, res.messages);
+    saveCursor(store, key, res.cursor);
+  }
+
+  private liveChain: Promise<void> = Promise.resolve();
+
+  /**
+   * Real-time entry point (Slack Socket Mode): the same pipeline as directToMe results
+   * (dedup by id, AI summary, items, notices) without touching cursors. Calls are
+   * serialized and never throw.
+   */
+  ingest(account: Account, messages: Message[], origin: "direct"): Promise<void> {
+    void origin;
+    const run = async () => {
+      const connector = this.o.registry.get(account.kind);
+      if (!connector || this.o.store.getSetting("demo") === "1" || !this.o.store.get("account", account.id)) return;
+      await this.ingestDirect(connector, account, messages);
+    };
+    this.liveChain = this.liveChain.then(run).catch((e) => this.log(`${account.kind}/${account.id}: ${errMsg(e)}`));
+    return this.liveChain;
+  }
+
+  private async ingestDirect(connector: MessageConnector, account: Account, all: Message[]) {
+    const { store } = this.o;
     // An incoming message that answers a follow-up updates that item instead of becoming a second one.
-    const msgs = this.fresh(account, res.messages).filter((m) => !this.absorbAnswer(account, m));
+    const msgs = this.fresh(account, all).filter((m) => !this.absorbAnswer(account, m));
     const me = account.me ?? account.name;
     const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
     let sums = new Map<string, Omit<Classification, "verdict">>();
@@ -168,6 +192,7 @@ export class MessageEngine {
       }
     }
     for (const m of msgs) {
+      if (store.get("item", messageItemId(account.id, m.id))) continue; // another path stored it meanwhile
       const s = sums.get(m.id);
       const it = store.put("item", this.item(connector, account, m, {
         origin: "direct", title: s?.title || firstLine(m.text), asksSomething: s?.asksSomething ?? false,
@@ -175,7 +200,6 @@ export class MessageEngine {
       }));
       if (it.asksSomething) this.o.notices?.add(it, "new", it.source, it.title);
     }
-    saveCursor(store, key, res.cursor);
   }
 
   // ---- Wave 7: waiting on others ------------------------------------------------------------
@@ -224,6 +248,23 @@ export class MessageEngine {
   }
 
   /** Your own messages: those that ask something become "waiting" items. The cursor only moves when the AI could look at them. */
+  private ownTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  /**
+   * You just sent something (Slack live event): run the follow-up pass for that account soon,
+   * after Slack's search index catches up (sentByMe uses search). Debounced per account.
+   */
+  ownMessageSoon(account: Account, delayMs = 20_000) {
+    clearTimeout(this.ownTimers.get(account.id));
+    this.ownTimers.set(account.id, setTimeout(() => {
+      this.ownTimers.delete(account.id);
+      const connector = this.o.registry.get(account.kind);
+      const current = this.o.store.get("account", account.id);
+      if (!connector || !current || this.o.store.getSetting("demo") === "1") return;
+      void this.outgoing(connector, current).catch((e) => this.log(`${account.kind}/${account.id}: ${errMsg(e)}`));
+    }, delayMs));
+  }
+
   private async outgoing(connector: MessageConnector, account: Account) {
     const { store } = this.o;
     if (!connector.sentByMe) return;
