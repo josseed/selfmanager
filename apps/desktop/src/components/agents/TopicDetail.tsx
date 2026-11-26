@@ -1,0 +1,166 @@
+import { useEffect, useMemo, useState } from "react";
+import { ChevronRight } from "lucide-react";
+import type { SessionCard, TopicView } from "@/api";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Input } from "@/components/ui/field";
+import { sectionSessions } from "@/lib/topics";
+import { ago } from "../../util";
+import { SessionRow } from "./SessionRow";
+
+export const UNSORTED_ID = "unsorted";
+
+type Modal = null | "rename" | "merge" | { move: SessionCard };
+
+const optionCls = "flex w-full cursor-pointer items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-[13px] hover:bg-accent";
+
+export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRename, onPin, onMerge, onDismiss, onMove }: {
+  topic: TopicView;
+  /** Other real topics (merge / move targets). */
+  others: TopicView[];
+  unsorted?: boolean;
+  onBack: () => void;
+  onAnalyze: () => void;
+  onRename: (name: string) => void;
+  onPin: (pinned: boolean) => void;
+  onMerge: (into: string) => void;
+  onDismiss: (id: string, dismissed: boolean) => void;
+  onMove: (id: string, topicId: string | null) => void;
+}) {
+  const [modal, setModal] = useState<Modal>(null);
+  const [name, setName] = useState(topic.name);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [showDismissed, setShowDismissed] = useState(false);
+  const sections = useMemo(() => sectionSessions(topic.sessions), [topic.sessions]);
+  const analyzing = !!topic.analyzing;
+
+  // Esc goes back, unless a dialog is open (it closes itself first).
+  useEffect(() => {
+    if (modal) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") onBack(); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [modal, onBack]);
+
+  const text = topic.analysisSummary || topic.summary;
+  return (
+    <>
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b px-6">
+        <button type="button" onClick={onBack} className="cursor-pointer text-[13px] text-muted-foreground hover:text-foreground">Agentes</button>
+        <ChevronRight className="size-3 text-muted-foreground" />
+        <h1 className="min-w-0 truncate text-[13px] font-medium">{topic.name}</h1>
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <Button
+            variant="outline" size="xs" disabled={analyzing} onClick={onAnalyze}
+            title={analyzing ? "Ya hay un análisis en curso para este tema." : "Analiza ahora las sesiones de más de 1 día de este tema."}
+          >
+            {analyzing && <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />}
+            Analizar ahora
+          </Button>
+          {!unsorted && (
+            <>
+              <Button variant="outline" size="xs" onClick={() => { setName(topic.name); setModal("rename"); }}>Renombrar</Button>
+              <Button variant="outline" size="xs" onClick={() => onPin(!topic.pinned)}>{topic.pinned ? "Desfijar" : "Fijar"}</Button>
+              <Button variant="outline" size="xs" disabled={others.length === 0} onClick={() => setModal("merge")}>Fusionar…</Button>
+            </>
+          )}
+        </div>
+      </header>
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex max-w-[860px] flex-col gap-1 px-6 py-5">
+          <h2 className="text-base font-semibold">{topic.name}</h2>
+          {text && <p className="text-muted-foreground">{text}</p>}
+          <p className="text-[11px] text-muted-foreground">{topic.analyzedAt ? `Analizado ${ago(topic.analyzedAt)}` : "Sin analizar todavía"}</p>
+          {sections.length === 0 && <p className="mt-4 text-muted-foreground">Este tema no tiene sesiones.</p>}
+          {sections.map((s) => {
+            const collapsed = s.key === "descartadas" && !showDismissed;
+            return (
+              <section key={s.key} className="mt-4">
+                {s.key === "descartadas" ? (
+                  <button type="button" onClick={() => setShowDismissed((v) => !v)} aria-expanded={!collapsed} className="mb-1.5 flex cursor-pointer items-center gap-1 px-0.5 text-[11px] text-muted-foreground hover:text-foreground">
+                    <ChevronRight className={`size-3 transition-transform ${collapsed ? "" : "rotate-90"}`} />
+                    {s.title} · {s.cards.length}
+                  </button>
+                ) : (
+                  <h3 className="mb-1.5 px-0.5 text-[11px] text-muted-foreground">{s.title} · {s.cards.length}</h3>
+                )}
+                {!collapsed && (
+                  <div className="overflow-hidden rounded-lg border bg-card">
+                    {s.cards.map((c) => (
+                      <SessionRow
+                        key={c.id}
+                        card={c}
+                        open={openId === c.id}
+                        onToggle={() => setOpenId(openId === c.id ? null : c.id)}
+                        onDismiss={(d) => onDismiss(c.id, d)}
+                        onMove={() => setModal({ move: c })}
+                      />
+                    ))}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+        </div>
+      </div>
+
+      <Dialog open={modal === "rename"} onOpenChange={(o) => !o && setModal(null)}>
+        <DialogContent className="sm:max-w-md">
+          <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onRename(name.trim()); setModal(null); } }} className="grid gap-4">
+            <DialogHeader>
+              <DialogTitle className="text-sm">Renombrar tema</DialogTitle>
+              <DialogDescription>El nombre que pongas no lo cambia la IA.</DialogDescription>
+            </DialogHeader>
+            <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus aria-label="Nombre del tema" />
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setModal(null)}>Cancelar</Button>
+              <Button type="submit" disabled={!name.trim()}>Guardar</Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={modal === "merge"} onOpenChange={(o) => !o && setModal(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-sm">Fusionar con…</DialogTitle>
+            <DialogDescription>Las sesiones de «{topic.name}» pasarán al tema elegido y este se borrará.</DialogDescription>
+          </DialogHeader>
+          <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+            {others.map((o) => (
+              <button key={o.id} type="button" className={optionCls} onClick={() => { setModal(null); onMerge(o.id); }}>
+                <span className="truncate">{o.name}</span>
+                <span className="ml-2 text-xs text-muted-foreground tabular-nums">{o.sessions.length}</span>
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={typeof modal === "object" && modal !== null} onOpenChange={(o) => !o && setModal(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="text-sm">Mover a…</DialogTitle>
+            <DialogDescription className="truncate">{typeof modal === "object" && modal ? modal.move.title : ""}</DialogDescription>
+          </DialogHeader>
+          <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
+            {typeof modal === "object" && modal && (
+              <>
+                {others.map((o) => (
+                  <button key={o.id} type="button" className={optionCls} onClick={() => { onMove(modal.move.id, o.id); setModal(null); }}>
+                    <span className="truncate">{o.name}</span>
+                  </button>
+                ))}
+                {!unsorted && (
+                  <button type="button" className={optionCls} onClick={() => { onMove(modal.move.id, null); setModal(null); }}>
+                    <span className="text-muted-foreground">Sin tema</span>
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
+  );
+}
