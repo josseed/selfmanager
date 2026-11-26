@@ -19,6 +19,9 @@ export interface Account {
   name: string; // workspace, server or email address
   /** How the user appears there (Slack user id, email, bot name), used to detect "me". */
   me?: string;
+  /** Slack only: team id and workspace url ("https://x.slack.com/"), used to open links in the Slack app. */
+  teamId?: string;
+  teamUrl?: string;
   /** Last sync error shown in Ajustes; null when fine. */
   error?: string | null;
 }

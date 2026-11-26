@@ -270,10 +270,15 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
         throw new Error("El token debe ser un token de usuario de Slack (empieza con xoxp-). Los tokens de bot (xoxb-) no sirven: no ven tus mensajes.");
       }
       const j = await call(token, "auth.test");
-      const account: Account = { id, spaceId, kind: "slack", name: String(j.team ?? j.team_id ?? "Slack"), me: String(j.user_id ?? "") };
+      const account: Account = { id, spaceId, kind: "slack", name: String(j.team ?? j.team_id ?? "Slack"), me: String(j.user_id ?? ""), teamId: String(j.team_id ?? ""), teamUrl: String(j.url ?? "").replace(/\/?$/, "/") };
       auths.set(id, { url: String(j.url ?? "").replace(/\/?$/, "/"), teamId: String(j.team_id ?? "") });
       await ctx.secrets.set(secretKey(account), token);
       return account;
+    },
+
+    async workspace(account) {
+      const a = await authInfo(account, await tokenFor(account));
+      return a.teamId && a.url ? { teamId: a.teamId, teamUrl: a.url } : null;
     },
 
     async disconnect(account) {

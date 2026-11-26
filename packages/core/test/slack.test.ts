@@ -60,7 +60,7 @@ describe("slack connector", () => {
   test("connect valida con auth.test y guarda el token en el llavero", async () => {
     const s = setup({});
     const a = await s.slack.connect("acc1", "sp1", { token: TOKEN });
-    expect(a).toEqual({ id: "acc1", spaceId: "sp1", kind: "slack", name: "Acme", me: "UME" });
+    expect(a).toEqual({ id: "acc1", spaceId: "sp1", kind: "slack", name: "Acme", me: "UME", teamId: "T1", teamUrl: "https://acme.slack.com/" });
     expect(s.store.get("account:acc1")).toBe(TOKEN);
     expect(s.reqs[0].auth).toBe(`Bearer ${TOKEN}`);
   });

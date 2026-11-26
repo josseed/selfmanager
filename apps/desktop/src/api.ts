@@ -75,4 +75,7 @@ export const api = {
   reply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/reply`, { text }),
   thread: (id: string) => call<ThreadRes>(`/items/${enc(id)}/thread`),
   agentPrompt: (id: string) => post<{ prompt: string }>(`/items/${enc(id)}/agent/prompt`, {}),
+  // Wave 4
+  /** Opens an https link in its native app (T3 Code, Slack) or the default browser. */
+  open: (url: string) => post<{ ok: true }>("/open", { url }),
 };
