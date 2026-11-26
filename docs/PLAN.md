@@ -212,6 +212,18 @@ Los agentes corren con **Sonnet**; Opus solo define contratos, integra y revisa.
 | **Núcleo** | `core/src/agents/topics.ts` (nuevo), `t3.ts` (`readThread`), `ai/*` (`brief`, `digest`, `cluster`), `app.ts`, `contract.ts`, `model.ts` | Las fichas, los resúmenes incrementales, los temas que respetan lo manual, las rutas y el progreso. Pruebas con una IA y un T3 falsos. |
 | **Lienzo** | `apps/desktop/src/screens/Agentes.tsx`, `components/canvas/*` | El lienzo con pan y zoom, las islas, las tarjetas, arrastrar y soltar, los Dialogs de tema y el progreso. Sin Popper. |
 
+### Ola 5 · Análisis de sesiones antiguas y vista por temas
+
+**Objetivo:** saber, tema por tema, qué sesiones de T3 siguen haciendo falta, cuáles ya no y cuáles quedaron olvidadas.
+
+1. **Proyecto de análisis.** Por espacio, un proyecto de T3 llamado `<espacio>-analisis` sobre la **carpeta de contexto** del espacio. Para Magnar es `~/repository/magnar`, la misma carpeta del proyecto `magnar`, así que ve su `CLAUDE.md`, su `AGENTS.md` y sus skills. Se crea con `t3 project add <ruta> --title <espacio>-analisis`. No se escribe ningún archivo en esa carpeta: las reglas van en el mensaje de cada thread. El proyecto queda ligado al espacio, pero no entra en los temas.
+2. **Cuándo.** Se analizan las sesiones con más de 1 día sin cambios que no estén trabajando, si nunca se analizaron o si cambiaron desde el último análisis. El análisis corre en segundo plano, con un tope diario de threads por espacio, y también se puede pedir a mano por tema.
+3. **Un thread por tema.** Usa `claudeAgent / claude-sonnet-5-5` por defecto, o Sol (`codex / gpt-6.1-sol`), y se elige por espacio. El mensaje lleva, por sesión: el título, el primer pedido, los últimos mensajes, los PR que T3 conoce y el link. El agente revisa en **solo lectura** el `git log`, las ramas, los PR con `gh` y el código, y responde con un bloque JSON: por sesión, el veredicto (`terminada` / `vigente` / `innecesaria` / `olvidada`), el motivo, la evidencia y el siguiente paso, además de un resumen del tema.
+4. **Resultado.** El sync sigue el thread hasta que termina, valida el JSON y lo guarda (`SessionAnalysis`, `AnalysisRun`). Las sesiones `olvidada` entran a Ahora como ítem; si el ítem se marca Hecho, no vuelve a menos que la sesión cambie.
+5. **Vista.** La lista de temas son tarjetas iguales (maqueta v2) con el resumen del análisis y avisos como "2 olvidadas". El detalle de un tema muestra el resumen y estas secciones: Necesitan atención, Probablemente no necesarias, En curso y Terminadas. Cada fila trae su motivo y las acciones Ver análisis, Abrir sesión, Descartar y Mover a…. En Ajustes, por espacio: activar el análisis, la carpeta de contexto y el modelo.
+
+**Riesgo conocido:** el agente de T3 tiene herramientas reales. La regla de solo lectura va en el mensaje, pero no se puede forzar.
+
 ### Lo que necesita al usuario
 
 | Cuándo | Qué |

@@ -91,6 +91,8 @@ export interface Item {
   snoozedUntil: string | null;
   draft: string | null;
   agentRun: AgentRun | null; // when sent to an agent (T3)
+  /** Wave 5: this item flags a forgotten T3 session (sessionId). Not recreated once done unless the session changes. */
+  analysisOf?: string | null;
   /** The message this item came from (direct/monitor items): used for thread context, drafts and replies. */
   message?: Message | null;
   /** Set once a reply was sent from the app (by the user's click). */
@@ -178,4 +180,52 @@ export interface SessionTopic {
   spaceId: Id;
   topicId: Id;
   manual: boolean;
+}
+
+// ---- Wave 5: analysis of stale sessions ------------------------------------------------------
+
+export type AnalysisVerdict = "terminada" | "vigente" | "innecesaria" | "olvidada";
+
+/** Result of analyzing one session older than 1 day, written by an analysis thread in T3. */
+export interface SessionAnalysis {
+  id: Id; // = sessionId
+  spaceId: Id;
+  topicId: Id | null;
+  verdict: AnalysisVerdict;
+  reason: string;
+  evidence: string;
+  nextStep: string;
+  /** The session's updatedAt when analyzed: a newer updatedAt means re-analyze. */
+  sessionUpdatedAt: string;
+  analyzedAt: string;
+  runId: Id;
+  /** The user said "Descartar": treat as not needed, hide from attention lists. */
+  dismissed: boolean;
+}
+
+/** One analysis thread in the space's "<espacio>-analisis" T3 project (one per topic per run). */
+export interface AnalysisRun {
+  id: Id;
+  spaceId: Id;
+  topicId: Id | null; // null = "Sin tema"
+  threadId: string;
+  url: string;
+  status: "working" | "done" | "failed";
+  sessionIds: string[];
+  startedAt: string;
+  finishedAt: string | null;
+  /** Short reason when failed (never thread contents). */
+  error: string | null;
+  /** Topic summary returned by the analysis. */
+  topicSummary: string | null;
+}
+
+/** Per-space analysis settings (stored as a setting, not a doc). */
+export interface AnalysisSettings {
+  enabled: boolean;
+  /** Folder the analysis T3 project points to (the space's context: CLAUDE.md, AGENTS.md, skills). */
+  contextPath: string | null;
+  model: "sonnet" | "sol";
+  /** T3 project id of "<espacio>-analisis", once created. Excluded from topics. */
+  t3ProjectId: string | null;
 }

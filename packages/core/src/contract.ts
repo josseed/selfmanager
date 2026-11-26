@@ -207,6 +207,22 @@ export interface AgentMap {
   /** Sessions with no topic, newest first. */
   unsorted: SessionCard[];
   progress: MapProgress;
+  /** Wave 5: analysis settings and state of the active space. */
+  analysis: AnalysisView;
+}
+
+export interface AnalysisView {
+  enabled: boolean;
+  contextPath: string | null;
+  /** Suggested default (root of the space's main T3 project). */
+  suggestedContextPath: string | null;
+  model: "sonnet" | "sol";
+  /** T3 project "<espacio>-analisis" once created (link to open it is not needed). */
+  projectName: string | null;
+  /** Analysis threads running now. */
+  running: number;
+  /** Last analysis error (e.g. T3 not running), null when fine. */
+  error: string | null;
 }
 
 export interface TopicView {
@@ -220,6 +236,13 @@ export interface TopicView {
   sessions: SessionCard[];
   /** Count per status, for the island header. */
   counts: Partial<Record<AgentSession["status"], number>>;
+  /** Wave 5: summary from the latest analysis thread of this topic, null until analyzed. */
+  analysisSummary: string | null;
+  analyzedAt: string | null;
+  /** Not-dismissed sessions flagged by the analysis. */
+  flags: { olvidadas: number; innecesarias: number };
+  /** Analysis thread currently running for this topic, if any. */
+  analyzing: { url: string } | null;
 }
 
 export interface SessionCard {
@@ -234,6 +257,19 @@ export interface SessionCard {
   url: string;
   /** The user put it in this topic by hand. */
   manual: boolean;
+  /** Wave 5: last analysis of this session (only for sessions older than 1 day), null if none yet. */
+  analysis: SessionAnalysisView | null;
+}
+
+export interface SessionAnalysisView {
+  verdict: "terminada" | "vigente" | "innecesaria" | "olvidada";
+  reason: string;
+  evidence: string;
+  nextStep: string;
+  analyzedAt: string;
+  /** Link to the analysis thread in T3 ("Ver análisis"). */
+  url: string;
+  dismissed: boolean;
 }
 
 export interface MapProgress {
@@ -268,3 +304,18 @@ export interface SessionTopicReq { topicId: string | null }
  * Anything else opens in the default browser. Returns { ok: true }.
  */
 export interface OpenReq { url: string }
+
+// ---- Wave 5: analysis routes -----------------------------------------------------------------
+
+/**
+ * POST /analysis/settings — per active space. Enabling it (with a contextPath) creates the
+ * "<espacio>-analisis" T3 project on that folder (`t3 project add <path> --title …`) if missing.
+ * Returns AgentMap.
+ */
+export interface AnalysisSettingsReq { enabled?: boolean; contextPath?: string | null; model?: "sonnet" | "sol" }
+
+/** POST /topics/:id/analyze — analyze that topic's stale sessions now (id "unsorted" = Sin tema). Returns AgentMap. */
+export type AnalyzeTopicReq = Record<string, never>;
+
+/** POST /sessions/:id/dismiss — "Descartar" (true) or undo (false). Returns AgentMap. */
+export interface DismissReq { dismissed: boolean }
