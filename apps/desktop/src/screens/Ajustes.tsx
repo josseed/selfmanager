@@ -43,7 +43,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[680px] flex-col gap-6 px-6 py-6">
           {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
-          {space && <SpaceSection key={space.id} space={space} busy={busy} run={run} />}
+          {space && <SpaceSection key={space.id} space={space} hours={state.followUpHours} busy={busy} run={run} />}
 
           {space && <AnalisisSection key={space.id} spaceId={space.id} spaceName={space.name} />}
 
@@ -94,7 +94,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
 
 type Run = (fn: () => Promise<AppState>) => Promise<void>;
 
-function SpaceSection({ space, busy, run }: { space: AppState["spaces"][number]; busy: boolean; run: Run }) {
+function SpaceSection({ space, hours, busy, run }: { space: AppState["spaces"][number]; hours: number; busy: boolean; run: Run }) {
   const [draft, setDraft] = useState<SpaceDraft>({ name: space.name, letter: space.letter, color: space.color });
   const [creating, setCreating] = useState(false);
   const [fresh, setFresh] = useState<SpaceDraft>({ name: "", letter: "", color: SPACE_COLORS[1]! });
@@ -118,7 +118,31 @@ function SpaceSection({ space, busy, run }: { space: AppState["spaces"][number];
           </>
         )}
       </div>
+      <FollowUpHours key={space.id} hours={hours} busy={busy} run={run} />
     </section>
+  );
+}
+
+function FollowUpHours({ hours, busy, run }: { hours: number; busy: boolean; run: Run }) {
+  const [value, setValue] = useState(String(hours));
+  const n = Number(value);
+  const valid = Number.isInteger(n) && n >= 1 && n <= 240;
+  const dirty = valid && n !== hours;
+  return (
+    <div className="mt-3 flex flex-col gap-1.5 rounded-lg border bg-card p-3">
+      <label htmlFor="follow-up-hours" className="text-xs font-medium text-muted-foreground">Plazo para avisar sin respuesta</label>
+      <div className="flex items-center gap-2">
+        <Input
+          id="follow-up-hours" type="number" min={1} max={240} inputMode="numeric" className="w-20"
+          value={value} onChange={(e) => setValue(e.target.value)}
+          onKeyDown={(e) => { if (e.key === "Enter" && dirty && !busy) void run(() => api.setSettings({ followUpHours: n })); }}
+          aria-invalid={!valid}
+        />
+        <span className="text-xs text-muted-foreground">h</span>
+        <Button variant="outline" disabled={busy || !dirty} onClick={() => run(() => api.setSettings({ followUpHours: n }))}>Guardar</Button>
+      </div>
+      <span className="text-[11px] text-muted-foreground">Horas hábiles (lun–vie, 9–18 h)</span>
+    </div>
   );
 }
 

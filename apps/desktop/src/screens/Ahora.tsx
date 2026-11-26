@@ -16,11 +16,14 @@ import { Input } from "@/components/ui/field";
 import { MessageText, toPlainText } from "@/components/MessageText";
 import { Conversation } from "@/components/Conversation";
 import { openExternal } from "@/lib/open";
+import {
+  avatarColor, avatarInitial, elapsed, elapsedTitle, filterWaiting, waitCounts, kindLabel, REMINDER, type WaitFilter,
+} from "@/lib/waiting";
 
 export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl; refresh: () => void }) {
   const { queue } = state;
   const { hero, rest } = ctl;
-  const tabs = <Tabs tab={ctl.tab} setTab={ctl.setTab} counts={{ pendientes: queue.length, pospuestas: state.snoozed.length, resueltas: state.resolved.length }} />;
+  const tabs = <Tabs tab={ctl.tab} setTab={ctl.setTab} counts={{ pendientes: queue.length, esperando: state.waiting.length, pospuestas: state.snoozed.length, resueltas: state.resolved.length }} />;
 
   // Same header and same content frame on every tab: switching tabs only swaps the list.
   return (
@@ -28,7 +31,9 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
       <PageHeader title="Ahora" lead={tabs} />
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div className="mx-auto flex max-w-[860px] flex-col gap-6 px-6 py-5">
-          {ctl.tab === "pospuestas" ? (
+          {ctl.tab === "esperando" ? (
+            <Waiting items={state.waiting} hours={state.followUpHours} refresh={refresh} />
+          ) : ctl.tab === "pospuestas" ? (
             <ClosedList items={state.snoozed} kind="snoozed" empty="Nada pospuesto" refresh={refresh} />
           ) : ctl.tab === "resueltas" ? (
             <ClosedList items={state.resolved} kind="resolved" empty="Nada resuelto todavía" refresh={refresh} />
@@ -84,6 +89,7 @@ function Empty({ icon, title, text }: { icon?: React.ReactNode; title: string; t
 
 const TABS: { id: AhoraTab; label: string }[] = [
   { id: "pendientes", label: "Pendientes" },
+  { id: "esperando", label: "Esperando a otros" },
   { id: "pospuestas", label: "Pospuestas" },
   { id: "resueltas", label: "Resueltas" },
 ];
@@ -114,6 +120,106 @@ const untilLabel = (iso: string | null) =>
   iso
     ? "hasta " + new Date(iso).toLocaleString("es", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
     : "sin fecha";
+
+const FILTERS: { id: WaitFilter; label: string }[] = [
+  { id: "todos", label: "Todos" },
+  { id: "personas", label: "Personas" },
+  { id: "t3", label: "T3" },
+];
+
+function Waiting({ items, hours, refresh }: { items: Item[]; hours: number; refresh: () => void }) {
+  const [filter, setFilter] = useState<WaitFilter>("todos");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const counts = waitCounts(items);
+  const shown = filterWaiting(items, filter);
+  const stop = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    try { await api.itemAction(id, { action: "stopWaiting" }); refresh(); } catch { setError("No se pudo completar la acción."); } finally { setBusy(null); }
+  };
+  return (
+    <div className="flex flex-col gap-3">
+      {items.length === 0 ? (
+        <Empty title="No esperas nada de nadie" />
+      ) : (
+        <>
+          <div className="flex gap-1.5" role="group" aria-label="Filtrar">
+            {FILTERS.map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                aria-pressed={filter === f.id}
+                onClick={() => setFilter(f.id)}
+                className={cn(
+                  "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                  filter === f.id ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground",
+                )}
+              >{f.label} <span className="ml-0.5 tabular-nums">{counts[f.id]}</span></button>
+            ))}
+          </div>
+          {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+          {shown.length === 0 ? (
+            <p className="px-1 text-xs text-muted-foreground">Nada en este filtro.</p>
+          ) : (
+            <div className="overflow-hidden rounded-lg border bg-card">
+              {shown.map((item) => <WaitingRow key={item.id} item={item} busy={busy === item.id} onStop={() => void stop(item.id)} />)}
+            </div>
+          )}
+        </>
+      )}
+      <p className="px-1 text-[11px] text-muted-foreground">
+        Solo entran tus mensajes que preguntan o piden algo. Plazo: {hours} h hábiles · se cambia en Ajustes.
+      </p>
+    </div>
+  );
+}
+
+function WaitingRow({ item, busy, onStop }: { item: Item; busy: boolean; onStop: () => void }) {
+  const f = item.followUp;
+  const run = item.agentRun;
+  if (!f) {
+    if (!run) return null;
+    return (
+      <div className="flex items-center gap-3 border-b px-3 py-2 last:border-b-0">
+        <span className="flex size-[26px] shrink-0 items-center justify-center"><StatusIcon status="working" className="size-4" /></span>
+        <div className="min-w-0 flex-1">
+          <div className="truncate font-medium">{item.title}</div>
+          <div className="truncate text-xs text-muted-foreground">T3 · {run.projectName} · trabajando {ago(run.startedAt)}</div>
+        </div>
+        <Button type="button" variant="outline" size="xs" onClick={() => void openExternal(run.url)}>Abrir en T3<ExternalLink /></Button>
+      </div>
+    );
+  }
+  const color = avatarColor(f.who);
+  const e = elapsed(f.sentAt, f.dueAt);
+  const open = item.url && item.url.startsWith("https://") ? item.url : null;
+  return (
+    <div className="flex items-center gap-3 border-b px-3 py-2 last:border-b-0 hover:bg-accent/50">
+      <button
+        type="button"
+        disabled={!open}
+        title={open ? "Abrir original" : undefined}
+        onClick={() => open && void openExternal(open)}
+        className="flex min-w-0 flex-1 items-center gap-3 text-left disabled:cursor-default"
+      >
+        <span className="flex size-[26px] shrink-0 items-center justify-center rounded-full text-[11px] font-semibold" style={{ background: `${color}22`, color }}>{avatarInitial(f.who)}</span>
+        <span className="min-w-0 flex-1">
+          <span className="flex items-baseline gap-1.5">
+            <span className="font-semibold">{f.who}</span>
+            <span className="text-muted-foreground">· {kindLabel(f.kind)}</span>
+            <Tag>{ago(f.sentAt)}</Tag>
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">Tú: {toPlainText(f.sentText)}</span>
+        </span>
+      </button>
+      <span className="h-[3px] w-[70px] shrink-0 overflow-hidden rounded-full bg-accent" title={elapsedTitle(e)}>
+        <span className="block h-full bg-muted-foreground" style={{ width: `${Math.round(e.fraction * 100)}%` }} />
+      </span>
+      <Button type="button" variant="outline" size="xs" disabled={busy} onClick={onStop}>Ya no espero</Button>
+    </div>
+  );
+}
 
 function ClosedList({ items, kind, empty, refresh }: { items: Item[]; kind: "snoozed" | "resolved"; empty: string; refresh: () => void }) {
   const [busy, setBusy] = useState<string | null>(null);
@@ -259,6 +365,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
   const asBot = connector?.sendsAs === "bot";
   const destination = `${item.source}${asBot ? " como el bot" : ""}`;
   const original = message?.url || item.url;
+  const f = item.origin === "outgoing" ? item.followUp ?? null : null;
   const text = draft.trim();
 
   const generate = async () => {
@@ -305,13 +412,15 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         </div>
         <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em]">{item.title}</h2>
         <div className="flex flex-wrap gap-1.5">
-          {reasons.map((r) => <Tag key={r.label} tone={toneOf(r.tone)}>{r.label}</Tag>)}
+          {f?.status === "respondio" && <Tag tone="ok">{f.reply?.author ?? f.who} respondió</Tag>}
+          {f?.status === "vencido" && <Tag tone="urgent">Sin respuesta {ago(f.sentAt)}</Tag>}
+          {reasons.filter((r) => !f || (r.tone !== "ok" && !/respondi|sin respuesta/i.test(r.label))).map((r) => <Tag key={r.label} tone={toneOf(r.tone)}>{r.label}</Tag>)}
         </div>
-        {item.excerpt && <MessageText text={item.excerpt} className="text-foreground/85" />}
-        {message && <Conversation itemId={item.id} />}
+        {f ? <FollowUpBlock f={f} /> : item.excerpt && <MessageText text={item.excerpt} className="text-foreground/85" />}
+        {message && !f && <Conversation itemId={item.id} />}
         {run && <T3Block item={item} run={run} state={state} refresh={refresh} />}
 
-        {(message || item.draft !== null) && (
+        {(message || f || item.draft !== null) && (
           <div className="flex flex-col gap-1.5">
             <div className="flex items-center gap-2">
               <label htmlFor="reply" className="text-xs font-medium text-muted-foreground">Respuesta</label>
@@ -359,13 +468,39 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
         )}
         {!run && <Button variant="outline" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
         {t3Open && <SendToT3 item={item} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
+        {f?.status === "vencido" && (
+          <Button variant="outline" onClick={() => { setDraft((d) => (d.trim() ? d : REMINDER)); document.getElementById("reply")?.focus(); }}>Recordar</Button>
+        )}
         <div className="ml-auto flex items-center gap-2">
+          {f && <Button variant="outline" onClick={() => ctl.followUp("keepWaiting")}>Seguir esperando</Button>}
+          {f?.status === "vencido" && <Button variant="outline" onClick={() => ctl.followUp("stopWaiting")}>Ya no espero</Button>}
           <Button variant="outline" onClick={() => ctl.setSnoozeOpen(true)}><Clock />Posponer</Button>
           <SnoozeDialog ctl={ctl} />
-          <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho</Button>
+          {f?.status !== "vencido" && <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho</Button>}
         </div>
       </div>
     </article>
+  );
+}
+
+function Bubble({ who, at, mine, text }: { who: string; at: string; mine?: boolean; text: string }) {
+  return (
+    <div className={cn("rounded-md px-3 py-2", mine ? "border border-primary/25 bg-primary/14" : "border bg-background/60")}>
+      <div className="flex items-baseline gap-2 text-xs">
+        <span className="font-medium text-foreground">{who}</span>
+        <span className="text-muted-foreground">{ago(at)}</span>
+      </div>
+      <MessageText text={text} className="text-foreground/90" />
+    </div>
+  );
+}
+
+function FollowUpBlock({ f }: { f: NonNullable<Item["followUp"]> }) {
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Bubble mine who="Tú" at={f.sentAt} text={f.sentText} />
+      {f.status === "respondio" && f.reply && <Bubble who={f.reply.author} at={f.reply.at} text={f.reply.text} />}
+    </div>
   );
 }
 
