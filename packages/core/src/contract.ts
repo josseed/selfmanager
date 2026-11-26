@@ -206,6 +206,8 @@ export interface AgentMap {
   topics: TopicView[];
   /** Sessions with no topic, newest first. */
   unsorted: SessionCard[];
+  /** Wave 6: areas of the space, ordered by pulse (highest first). Topics with areaId null go in "Otros". */
+  areas: AreaView[];
   /** Analysis state of "Sin tema" (same meaning as TopicView.analyzing / queued). */
   unsortedAnalysis: { analyzing: { url: string } | null; queued: boolean };
   progress: MapProgress;
@@ -249,6 +251,10 @@ export interface TopicView {
   analyzing: { url: string } | null;
   /** "Analizar ahora" was pressed while the space already had its maximum of analyses running: it starts when one ends. */
   queued: boolean;
+  /** Wave 6: area of this topic, null when not grouped yet. */
+  areaId: string | null;
+  /** Wave 6: "pulse" used for ordering: higher = needs you more (attention > working > recent > quiet). */
+  pulse: number;
 }
 
 export interface SessionCard {
@@ -325,3 +331,22 @@ export type AnalyzeTopicReq = Record<string, never>;
 
 /** POST /sessions/:id/dismiss — "Descartar" (true) or undo (false). Returns AgentMap. */
 export interface DismissReq { dismissed: boolean }
+
+// ---- Wave 6: areas ---------------------------------------------------------------------------
+
+export interface AreaView {
+  id: string;
+  name: string;
+  /** Hex color, stable for the area. */
+  color: string;
+  pinned: boolean;
+  /** Topic ids in this area, ordered by pulse (highest first). */
+  topicIds: string[];
+  pulse: number;
+}
+
+/** POST /areas/:id — rename (sets nameByUser) or pin/unpin. Returns AgentMap. */
+export interface AreaUpdateReq { name?: string; pinned?: boolean }
+
+/** POST /topics/:id/area — move a topic to an area by hand (areaByUser = true); null = "Otros". Returns AgentMap. */
+export interface TopicAreaReq { areaId: string | null }

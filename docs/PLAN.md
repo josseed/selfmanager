@@ -224,6 +224,16 @@ Los agentes corren con **Sonnet**; Opus solo define contratos, integra y revisa.
 
 **Riesgo conocido:** el agente de T3 tiene herramientas reales. La regla de solo lectura va en el mensaje, pero no se puede forzar.
 
+### Ola 6 · Mapa por áreas con color
+
+**Objetivo:** que el lienzo de Agentes se entienda de un vistazo y sea agradable de mirar. Maqueta aprobada: vista "Áreas"; la de burbujas se descarta.
+
+1. **Áreas.** Después de agrupar los temas, la IA capaz los reparte en 3 a 6 áreas estables, a partir de las fichas de los proyectos y los temas. Las áreas existentes se reusan, y las fijadas, los nombres editados y los temas movidos a mano no se tocan. Cada área recibe un color de una paleta fija, que se guarda y no cambia. Los temas sin área van a "Otros".
+2. **Pulso.** El orden de las áreas y de los temas dentro de cada área sigue un puntaje: atención (olvidadas no descartadas, te espera, fallidas) > trabajando > actividad reciente > tamaño.
+3. **Vista.** Las áreas son paneles teñidos con su color, en 2 columnas que pasan a 1 cuando la pantalla es angosta. Cada tema es una tarjeta de 3 tamaños según sus sesiones, con un punto por sesión según su estado. Un tema que necesita atención tiene brillo naranja y el aviso; uno con sesiones trabajando muestra un punto azul que late; uno sin movimiento hace más de 7 días se ve apagado. El detalle del tema toma el color de su área. Se puede renombrar o fijar un área, y mover un tema a otra área, con Dialogs.
+
+**Rutas:** `POST /areas/:id`, `POST /topics/:id/area`.
+
 ### Lo que necesita al usuario
 
 | Cuándo | Qué |

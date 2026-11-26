@@ -172,6 +172,10 @@ export interface Topic {
   x: number;
   y: number;
   createdAt: string;
+  /** Wave 6: the area this topic belongs to (null until grouped). */
+  areaId?: Id | null;
+  /** Wave 6: the user moved it to this area by hand; the AI never moves it again. */
+  areaByUser?: boolean;
 }
 
 /** Which topic a session belongs to. `manual` = moved by the user; the AI never moves it again. */
@@ -229,4 +233,19 @@ export interface AnalysisSettings {
   model: { provider: string; model: string };
   /** T3 project id of "<espacio>-analisis", once created. Excluded from topics. */
   t3ProjectId: string | null;
+}
+
+// ---- Wave 6: areas (a level above topics) ----------------------------------------------------
+
+/** A stable group of topics with its own color, e.g. "Scraping y fuentes". 3–6 per space. */
+export interface Area {
+  id: Id;
+  spaceId: Id;
+  name: string;
+  /** Hex color from a fixed palette, assigned once and kept across runs. */
+  color: string;
+  /** Pinned areas are never renamed, merged or deleted by the AI. */
+  pinned: boolean;
+  nameByUser: boolean;
+  createdAt: string;
 }
