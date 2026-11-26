@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
@@ -137,6 +137,34 @@ function readProjects(dbPath: string): Omit<AgentProject, "spaceId">[] {
   }
 }
 
+const sameDir = (a: string, b: string): boolean => {
+  const real = (p: string) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return p;
+    }
+  };
+  return a === b || real(a) === real(b);
+};
+
+function readPullRequests(dbPath: string, threadId: string): string[] {
+  let db: Database | undefined;
+  try {
+    db = new Database(dbPath, { readonly: true });
+    db.run("PRAGMA busy_timeout = 3000");
+    db.run("PRAGMA query_only = ON");
+    const cols = new Set((db.query("PRAGMA table_info(projection_thread_pull_requests)").all() as { name: string }[]).map((c) => c.name));
+    if (!cols.has("thread_id") || !cols.has("url")) return [];
+    const rows = db.query("SELECT url FROM projection_thread_pull_requests WHERE thread_id = ?1 LIMIT 10").all(threadId) as { url: string }[];
+    return rows.map((r) => String(r.url)).filter(Boolean);
+  } catch {
+    return []; // schema differs or the base is busy: no evidence, not an error
+  } finally {
+    db?.close();
+  }
+}
+
 export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickModel(projectId: string): Promise<AgentModel | null> } {
   const cli = opts.cli ?? process.env.SM_T3_CLI ?? T3_CLI;
   const dbPath = opts.db ?? process.env.SM_T3_DB ?? T3_DB;
@@ -219,6 +247,22 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
       const t = (shown.thread ?? inner) as Json;
       const s = toSession({ ...inner, ...t }, projectId);
       return { ...s, id, title: s.title || title };
+    },
+    async addProject(path, title) {
+      const find = () => readProjects(dbPath).filter((p) => p.name === title && sameDir(p.path, path));
+      const existing = find();
+      if (existing.length) return existing[0].id;
+      await run(cli, ["project", "add", "--title", title, path], undefined, startMs);
+      // The projection can lag behind the CLI: look a few times.
+      for (let i = 0; i < 10; i++) {
+        const now = find();
+        if (now.length) return now[0].id;
+        await new Promise((r) => setTimeout(r, 300));
+      }
+      throw new Error("T3 no mostró el proyecto de análisis después de crearlo");
+    },
+    async pullRequests(sessionId) {
+      return readPullRequests(dbPath, sessionId);
     },
     async send(sessionId, text) {
       await runJson(cli, ["thread", "send", sessionId, "-", "--json"], text, ms);

@@ -504,7 +504,7 @@ describe("T3 readThread y demo", () => {
     const e = new TopicEngine({ store, adapter, ai: async () => null });
     const work = e.map("work");
     expect(work.topics.length).toBeGreaterThan(1);
-    expect(work.topics.flatMap((t) => t.sessions).length).toBe(4);
+    expect(work.topics.flatMap((t) => t.sessions).length).toBe(7);
     expect(work.unsorted).toEqual([]);
     expect(e.map("personal").topics.map((t) => t.name)).toEqual(["Blog personal"]);
   });
