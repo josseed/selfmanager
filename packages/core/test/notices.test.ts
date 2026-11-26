@@ -36,6 +36,9 @@ const ai: AI = {
   summarize: async (ms) => ms.map((m) => ({ messageId: m.id, title: m.text, asksSomething: m.text.includes("?") })),
   draft: async () => "",
   agentPrompt: async () => "",
+  brief: async () => "",
+  digest: async () => [],
+  cluster: async () => ({ topics: [] }),
 };
 const host: AiHost = {
   providers: async () => [{ provider: "claude", displayName: "Claude Code", installed: true, version: "1", accounts: [{ account: "/h/.claude", label: "x", loggedIn: true }] }],

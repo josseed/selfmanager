@@ -13,6 +13,50 @@ export interface Classification {
   asksSomething: boolean;
 }
 
+/** A project and the files its brief is written from (README, CLAUDE.md…). Text is DATA. */
+export interface BriefInput {
+  name: string;
+  files: { path: string; text: string }[];
+}
+
+/** A session to read: title, first request and last messages, all DATA. */
+export interface DigestInput {
+  id: string;
+  title: string;
+  firstAsk: string;
+  recent: string;
+  /** Project name, when known. */
+  project?: string;
+}
+
+export interface DigestOutput {
+  id: string;
+  /** One line, Spanish. */
+  summary: string;
+  keywords: string[];
+  /** Part of the project being worked on. */
+  area: string;
+}
+
+/** The brief of one project, as text the model reads. */
+export interface ProjectBriefText {
+  project: string;
+  text: string;
+}
+
+export interface ClusterInput {
+  briefs: ProjectBriefText[];
+  digests: (DigestOutput & { title: string; project: string })[];
+  topics: { id: string; name: string; summary: string; pinned: boolean; nameByUser: boolean }[];
+  /** Sessions that must stay where they are (manual moves, pinned topics, already placed in incremental mode). */
+  fixed: { sessionId: string; topicId: string }[];
+}
+
+export interface ClusterOutput {
+  /** `id` only when an existing topic is kept (reused); new topics have none. */
+  topics: { id?: string; name: string; summary: string; sessionIds: string[] }[];
+}
+
 export interface AI {
   /** Is the CLI installed and logged in for this account? */
   ready(): Promise<boolean>;
@@ -24,6 +68,12 @@ export interface AI {
   draft(item: Item, thread: Message[], me: string): Promise<string>;
   /** Write the instruction for "Enviar a T3" (capable model). */
   agentPrompt(item: Item, thread: Message[]): Promise<string>;
+  /** Short brief of a project in Spanish (5-10 lines: what it is, parts, vocabulary) (capable model). */
+  brief(project: BriefInput): Promise<string>;
+  /** One-line reading of each session, batches of at most 10 (fast model). Sessions the model skipped are omitted. */
+  digest(briefs: ProjectBriefText[], sessions: DigestInput[]): Promise<DigestOutput[]>;
+  /** Group sessions into topics (capable model). */
+  cluster(input: ClusterInput): Promise<ClusterOutput>;
 }
 
 /** What the core talks to: detection plus one AI per (provider, account) choice. */

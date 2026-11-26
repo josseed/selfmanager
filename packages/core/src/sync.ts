@@ -26,6 +26,8 @@ export class Sync {
     private opts = { fast: 5_000, slow: 30_000 },
     private engine: MessageEngine | null = null,
     private notices: Notices | null = null,
+    /** Called with the space id when a pass saw new or changed sessions of its projects. */
+    private onSessionsChanged: ((spaceId: string) => void) | null = null,
   ) {}
 
   start() {
@@ -98,6 +100,7 @@ export class Sync {
 
     // 2. Sessions of assigned projects (each project only writes its own sessions).
     const assigned = store.list("agentProject").filter((p) => p.adapter === adapter.kind && p.spaceId !== null);
+    const changed = new Set<string>();
     for (const p of assigned) {
       try {
         const fresh = await adapter.listSessions(p.id);
@@ -105,7 +108,10 @@ export class Sync {
         for (const old of store.list("agentSession")) {
           if (old.projectId === p.id && !ids.has(old.id)) store.delete("agentSession", old.id);
         }
-        fresh.forEach((s) => store.put("agentSession", { ...s, projectId: p.id }));
+        fresh.forEach((s) => {
+          if (store.get("agentSession", s.id)?.updatedAt !== s.updatedAt) changed.add(p.spaceId!);
+          store.put("agentSession", { ...s, projectId: p.id });
+        });
       } catch (e) {
         this.fail(e);
       }
@@ -113,6 +119,7 @@ export class Sync {
 
     await this.pollRuns();
     this.syncWaiting(assigned);
+    changed.forEach((id) => this.onSessionsChanged?.(id));
 
     // 3. Messages from connectors. Forced passes wait for it; scheduled ones don't block agent polling.
     if (this.engine) {

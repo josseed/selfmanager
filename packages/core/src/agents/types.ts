@@ -25,6 +25,8 @@ export interface AgentAdapter {
   listSessions(projectId: string): Promise<AgentSession[]>;
   start?(projectId: string, prompt: string, title: string, model?: AgentModel): Promise<AgentSession>;
   send?(sessionId: string, text: string): Promise<void>;
+  /** Read-only: the thread's messages (role + text), oldest first, at most `limit`. */
+  readThread?(sessionId: string, limit: number): Promise<{ role: string; text: string }[]>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;
 }
 

@@ -105,6 +105,9 @@ class FakeAI implements AI {
   }
   async draft() { this.calls.draft++; if (this.fail) throw new Error(this.fail); return `borrador ${this.tag}`; }
   async agentPrompt() { this.calls.prompt++; return `haz esto ${this.tag}`; }
+  async brief() { return ""; }
+  async digest() { return []; }
+  async cluster() { return { topics: [] }; }
 }
 
 const WORK = "/h/.claude-work";

@@ -223,6 +223,14 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
     async send(sessionId, text) {
       await runJson(cli, ["thread", "send", sessionId, "-", "--json"], text, ms);
     },
+    async readThread(sessionId, limit) {
+      const n = Math.max(1, Math.min(200, Math.floor(limit)));
+      const data = (await runJson(cli, ["thread", "show", sessionId, "--json", "--messages", String(n)], undefined, ms)) as Json;
+      const msgs = (Array.isArray(data.messages) ? (data.messages as Json[]) : []).filter((m) => m && typeof m === "object");
+      const at = (m: Json) => Date.parse(str(m.createdAt) || str(m.at));
+      const sorted = msgs.every((m) => !Number.isNaN(at(m))) ? [...msgs].sort((a, b) => at(a) - at(b)) : msgs;
+      return sorted.map((m) => ({ role: str(m.role), text: str(m.text) })).slice(-n);
+    },
     async get(sessionId) {
       const data = await show(sessionId);
       const thread = (data.thread ?? data) as Json;

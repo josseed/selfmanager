@@ -46,6 +46,7 @@ console.log(`SM_READY ${server.port} ${token}`);
 
 const stop = () => {
   app.sync.stop();
+  app.topics.stop();
   server.stop(true);
 };
 process.on("SIGTERM", () => {
