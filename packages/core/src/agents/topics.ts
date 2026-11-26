@@ -11,8 +11,9 @@ import { AIError } from "../ai/shared";
 import { MAX_FILE, MAX_FILES_TOTAL, MAX_SESSION_TEXT } from "../ai/prompts";
 import type { AI } from "../ai/types";
 import type { AgentMap, MapProgress, SessionCard, TopicUpdateReq, TopicView } from "../contract";
-import type { AgentProject, AgentSession, SessionDigest, Topic } from "../model";
+import type { AgentProject, AgentSession, AnalysisRun, SessionAnalysis, SessionDigest, Topic } from "../model";
 import type { Store } from "../store";
+import { analysisProjectIds, buildAnalysisView, type AnalysisEngine } from "./analysis";
 import type { AgentAdapter } from "./types";
 
 export const NO_AI_MESSAGE = "Elige una IA en Ajustes para ordenar las sesiones";
@@ -43,6 +44,8 @@ export interface TopicEngineOptions {
   debounceMs?: number;
   windowDays?: number;
   now?: () => number;
+  /** Wave 5: told when a run ends (to launch due analyses) and asked for the analysis view of the map. */
+  analysis?: AnalysisEngine;
 }
 
 const idle = (): MapProgress => ({ phase: "idle", done: 0, total: 0, error: null, lastRunAt: null });
@@ -122,6 +125,7 @@ export class TopicEngine {
   private debounceMs: number;
   private windowMs: number;
   private now: () => number;
+  private analysis: AnalysisEngine | null;
 
   constructor(o: TopicEngineOptions) {
     this.store = o.store;
@@ -130,6 +134,7 @@ export class TopicEngine {
     this.debounceMs = o.debounceMs ?? 20_000;
     this.windowMs = (o.windowDays ?? WINDOW_DAYS) * 86_400_000;
     this.now = o.now ?? Date.now;
+    this.analysis = o.analysis ?? null;
   }
 
   // ---- progress and scheduling ---------------------------------------------------------------
@@ -186,7 +191,8 @@ export class TopicEngine {
   // ---- the run -------------------------------------------------------------------------------
 
   private projectsOf(spaceId: string): AgentProject[] {
-    return this.store.list("agentProject").filter((p) => p.spaceId === spaceId);
+    const hidden = analysisProjectIds(this.store); // the "<espacio>-analisis" project is not a topic source
+    return this.store.list("agentProject").filter((p) => p.spaceId === spaceId && !hidden.has(p.id));
   }
 
   private sessionsOf(projects: AgentProject[]): AgentSession[] {
@@ -207,6 +213,7 @@ export class TopicEngine {
       await this.digests(spaceId, ai);
       await this.group(spaceId, ai, mode);
       this.set(spaceId, { phase: "idle", done: 0, total: 0, error: null, lastRunAt: new Date(this.now()).toISOString() });
+      void this.analysis?.afterTopics(spaceId);
     } catch (e) {
       this.set(spaceId, { phase: "idle", done: 0, total: 0, error: e instanceof AIError ? e.message : GENERIC_ERROR });
     }
@@ -379,10 +386,18 @@ export class TopicEngine {
     const sts = new Map(store.list("sessionTopic", spaceId).map((s) => [s.id, s]));
     const digests = new Map<string, SessionDigest>(store.list("sessionDigest", spaceId).map((d) => [d.id, d]));
     const topics = store.list("topic", spaceId).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
-    const card = (s: AgentSession): SessionCard => ({
-      id: s.id, title: s.title, status: s.status, summary: digests.get(s.id)?.summary || s.lastMessage, projectId: s.projectId,
-      projectName: names.get(s.projectId) ?? "", updatedAt: s.updatedAt, url: s.url, manual: sts.get(s.id)?.manual ?? false,
-    });
+    const analyses = new Map<string, SessionAnalysis>(store.list("sessionAnalysis", spaceId).map((a) => [a.id, a]));
+    const runs = new Map<string, AnalysisRun>(store.list("analysisRun", spaceId).map((r) => [r.id, r]));
+    const card = (s: AgentSession): SessionCard => {
+      const a = analyses.get(s.id);
+      return {
+        id: s.id, title: s.title, status: s.status, summary: digests.get(s.id)?.summary || s.lastMessage, projectId: s.projectId,
+        projectName: names.get(s.projectId) ?? "", updatedAt: s.updatedAt, url: s.url, manual: sts.get(s.id)?.manual ?? false,
+        analysis: a
+          ? { verdict: a.verdict, reason: a.reason, evidence: a.evidence, nextStep: a.nextStep, analyzedAt: a.analyzedAt, url: runs.get(a.runId)?.url ?? "", dismissed: a.dismissed }
+          : null,
+      };
+    };
     const sessions = this.sessionsOf(projects).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const by = new Map<string, SessionCard[]>();
     const unsorted: SessionCard[] = [];
@@ -396,9 +411,19 @@ export class TopicEngine {
       const list = by.get(t.id) ?? [];
       const counts: TopicView["counts"] = {};
       for (const c of list) counts[c.status] = (counts[c.status] ?? 0) + 1;
-      return { id: t.id, name: t.name, summary: t.summary, pinned: t.pinned, x: t.x, y: t.y, sessions: list, counts };
+      const mine = [...runs.values()].filter((r) => r.topicId === t.id);
+      const latest = mine.filter((r) => r.status === "done").sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))[0];
+      const live = list.flatMap((c) => (c.analysis && !c.analysis.dismissed ? [c.analysis.verdict] : []));
+      const working = mine.find((r) => r.status === "working");
+      return {
+        id: t.id, name: t.name, summary: t.summary, pinned: t.pinned, x: t.x, y: t.y, sessions: list, counts,
+        analysisSummary: latest?.topicSummary ?? null, analyzedAt: latest?.finishedAt ?? null,
+        flags: { olvidadas: live.filter((v) => v === "olvidada").length, innecesarias: live.filter((v) => v === "innecesaria").length },
+        analyzing: working ? { url: working.url } : null,
+      };
     });
-    return { topics: views, unsorted, progress: this.progress(spaceId) };
+    const analysis = this.analysis?.view(spaceId) ?? buildAnalysisView(store, spaceId, null);
+    return { topics: views, unsorted, progress: this.progress(spaceId), analysis };
   }
 
   topicOf(spaceId: string, id: string): Topic | null {

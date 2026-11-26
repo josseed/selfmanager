@@ -28,6 +28,8 @@ export class Sync {
     private notices: Notices | null = null,
     /** Called with the space id when a pass saw new or changed sessions of its projects. */
     private onSessionsChanged: ((spaceId: string) => void) | null = null,
+    /** Called at the end of each pass (follows analysis threads). Must not throw. */
+    private onPass: (() => Promise<void>) | null = null,
   ) {}
 
   start() {
@@ -120,6 +122,7 @@ export class Sync {
     await this.pollRuns();
     this.syncWaiting(assigned);
     changed.forEach((id) => this.onSessionsChanged?.(id));
+    void this.onPass?.().catch(() => undefined); // not awaited: analysis must never delay a sync pass
 
     // 3. Messages from connectors. Forced passes wait for it; scheduled ones don't block agent polling.
     if (this.engine) {

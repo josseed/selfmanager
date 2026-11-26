@@ -27,6 +27,10 @@ export interface AgentAdapter {
   send?(sessionId: string, text: string): Promise<void>;
   /** Read-only: the thread's messages (role + text), oldest first, at most `limit`. */
   readThread?(sessionId: string, limit: number): Promise<{ role: string; text: string }[]>;
+  /** Adds a project on a folder and returns its id. Reuses one with the same title and folder. */
+  addProject?(path: string, title: string): Promise<string>;
+  /** Read-only: pull request URLs T3 knows for a thread. Best effort. */
+  pullRequests?(sessionId: string): Promise<string[]>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;
 }
 

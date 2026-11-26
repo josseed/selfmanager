@@ -1,10 +1,11 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
+import { AnalysisEngine, AnalysisError, analysisProjectIds } from "./agents/analysis";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq } from "./contract";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
@@ -155,8 +156,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
 
   const notices = new Notices(store);
   const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices });
-  const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce });
-  const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId));
+  const analysis = new AnalysisEngine({ store, adapter });
+  const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
+  const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), () => analysis.step());
   const sending = new Set<string>(); // items with a reply in flight
 
   const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
@@ -189,7 +191,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         messages: mine,
       };
     });
-    const all = store.list("agentProject");
+    const hidden = analysisProjectIds(store); // analysis projects are not shown as normal projects
+    const all = store.list("agentProject").filter((p) => !hidden.has(p.id));
     const projects = spaceId ? all.filter((p) => p.spaceId === spaceId) : [];
     const sessions = store
       .list("agentSession")
@@ -307,6 +310,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     });
   }
 
+  async function analysisCall<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn();
+    } catch (e) {
+      if (e instanceof AnalysisError) throw new HttpError(e.status, e.message);
+      throw e;
+    }
+  }
+
   async function agentCall<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
@@ -414,6 +426,45 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       return json(topics.map(space));
     }
 
+    if (pathname === "/analysis/settings") {
+      notDemo();
+      const b = (await readBody()) as AnalysisSettingsReq & Body;
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const req: AnalysisSettingsReq = {};
+      if (b.enabled !== undefined) {
+        if (typeof b.enabled !== "boolean") throw bad("invalid enabled");
+        req.enabled = b.enabled;
+      }
+      if (b.model !== undefined) {
+        if (b.model !== "sonnet" && b.model !== "sol") throw bad("invalid model");
+        req.model = b.model;
+      }
+      if (b.contextPath !== undefined) {
+        if (b.contextPath !== null && (typeof b.contextPath !== "string" || b.contextPath.length > 1000)) throw bad("invalid contextPath");
+        req.contextPath = b.contextPath as string | null;
+      }
+      await analysisCall(() => analysis.setSettings(space, req));
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "topics" && seg.length === 3 && seg[2] === "analyze") {
+      notDemo();
+      const space = activeSpaceId();
+      const unsorted = seg[1] === "unsorted";
+      if (!unsorted && !topics.topicOf(space, seg[1])) throw notFound();
+      await analysisCall(() => analysis.analyzeTopic(space, unsorted ? null : seg[1]));
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "sessions" && seg.length === 3 && seg[2] === "dismiss") {
+      const b = (await readBody()) as unknown as Partial<DismissReq>;
+      if (typeof b.dismissed !== "boolean") throw bad("invalid dismissed");
+      const space = activeSpaceId();
+      if (!analysis.dismiss(space, seg[1], b.dismissed)) throw notFound();
+      return json(topics.map(space));
+    }
+
     if (seg[0] === "topics" && seg.length === 2) {
       const b = (await readBody()) as TopicUpdateReq & Body;
       const space = activeSpaceId();
@@ -449,7 +500,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const space = activeSpaceId();
       const p = store.get("agentProject", seg[2]);
       // Projects of another space are invisible here, exactly like missing ones.
-      if (!space || !p || (p.spaceId !== null && p.spaceId !== space)) throw notFound();
+      if (!space || !p || (p.spaceId !== null && p.spaceId !== space) || analysisProjectIds(store).has(p.id)) throw notFound();
       if (b.assign) store.update("agentProject", p.id, { spaceId: space });
       else if (p.spaceId === space) store.update("agentProject", p.id, { spaceId: null });
       else throw notFound();
@@ -711,5 +762,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics };
+  return { fetch, state, sync, registry, topics, analysis };
 }

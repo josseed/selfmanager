@@ -70,6 +70,44 @@ export function seedDemo(store: Store, now = new Date()) {
   const placed: [string, string][] = [["s1", "tp-auth"], ["s4", "tp-auth"], ["s2", "tp-calidad"], ["s3", "tp-calidad"], ["s5", "tp-blog"]];
   placed.forEach(([id, topicId]) => store.put("sessionTopic", { id, topicId, spaceId: topicId === "tp-blog" ? "personal" : work.id, manual: false }));
 
+  // Older sessions with their analysis (Ola 5): what the analysis threads would have produced.
+  const old = [
+    { id: "s6", title: "Probar feature flags en checkout", topic: "tp-calidad", days: 4, summary: "Prueba de feature flags para el checkout nuevo.", area: "checkout" },
+    { id: "s7", title: "Refactor del cliente HTTP", topic: "tp-auth", days: 12, summary: "Refactor del cliente HTTP compartido.", area: "pagos" },
+    { id: "s8", title: "Revisar logs de reembolsos", topic: "tp-auth", days: 6, summary: "Revisión de logs de reembolsos fallidos.", area: "pagos" },
+  ];
+  old.forEach((o) => {
+    const updatedAt = ago(now, o.days * 1440);
+    const projectId = o.topic === "tp-calidad" ? "t3-web" : "t3-pagos";
+    store.put("agentSession", {
+      id: o.id, adapter: "t3", projectId, title: o.title, status: "done", url: "https://app.t3.codes/",
+      lastMessage: "Dejé el trabajo a medias.", updatedAt,
+    });
+    store.put("sessionDigest", { id: o.id, spaceId: work.id, projectId, sessionUpdatedAt: updatedAt, summary: o.summary, keywords: [o.area], area: o.area });
+    store.put("sessionTopic", { id: o.id, topicId: o.topic, spaceId: work.id, manual: false });
+  });
+  store.put("analysisRun", {
+    id: "run-demo-1", spaceId: work.id, topicId: "tp-auth", threadId: "th-demo-1", url: "https://app.t3.codes/", status: "done",
+    sessionIds: ["s7", "s8"], startedAt: ago(now, 120), finishedAt: ago(now, 110), error: null,
+    topicSummary: "La migración a OAuth avanza; quedan un refactor sin uso y una revisión de reembolsos sin cerrar.",
+  });
+  store.put("analysisRun", {
+    id: "run-demo-2", spaceId: work.id, topicId: "tp-calidad", threadId: "th-demo-2", url: "https://app.t3.codes/", status: "done",
+    sessionIds: ["s6"], startedAt: ago(now, 100), finishedAt: ago(now, 95), error: null,
+    topicSummary: "El checkout tiene un experimento con feature flags que nadie retomó.",
+  });
+  const analyses = [
+    { id: "s7", topicId: "tp-auth", runId: "run-demo-1", verdict: "innecesaria" as const, reason: "El cliente HTTP nuevo ya reemplazó este refactor.", evidence: "La rama refactor/http-client se fusionó hace una semana (PR #214).", nextStep: "Descartar la sesión.", days: 12 },
+    { id: "s8", topicId: "tp-auth", runId: "run-demo-1", verdict: "olvidada" as const, reason: "Quedó una pista sin investigar en los reembolsos.", evidence: "Hay 3 commits sin PR en la rama fix/reembolsos y el último error sigue abierto.", nextStep: "Abrir el PR de fix/reembolsos y probar el caso de 0 centavos.", days: 6 },
+    { id: "s6", topicId: "tp-calidad", runId: "run-demo-2", verdict: "vigente" as const, reason: "El experimento sigue activo en staging.", evidence: "La rama feature/flags tiene un PR abierto con cambios pedidos.", nextStep: "Responder los comentarios del PR.", days: 4 },
+  ];
+  analyses.forEach((a) =>
+    store.put("sessionAnalysis", {
+      id: a.id, spaceId: work.id, topicId: a.topicId, verdict: a.verdict, reason: a.reason, evidence: a.evidence, nextStep: a.nextStep,
+      sessionUpdatedAt: ago(now, a.days * 1440), analyzedAt: ago(now, 100), runId: a.runId, dismissed: false,
+    }),
+  );
+
   const base = { spaceId: work.id, state: "open" as const, snoozedUntil: null, monitorId: null, verdict: null, draft: null, agentRun: null, url: null };
   const items: Item[] = [
     {
@@ -133,6 +171,11 @@ export function seedDemo(store: Store, now = new Date()) {
       title: "Pagar la matrícula del gimnasio", excerpt: "Recordatorio de pago.", waitingSince: ago(now, 900), asksSomething: false,
     },
   ];
+  items.push({
+    ...base, id: "analysis-s8", origin: "agent", source: "T3 · análisis", title: "Sesión olvidada: Revisar logs de reembolsos",
+    excerpt: "Quedó una pista sin investigar en los reembolsos. · Siguiente paso: Abrir el PR de fix/reembolsos y probar el caso de 0 centavos.",
+    url: "https://app.t3.codes/", waitingSince: ago(now, 100), asksSomething: false, analysisOf: "s8",
+  });
   items.forEach((i) => store.put("item", i));
   store.setSetting("activeSpace", work.id);
   store.setSetting("demo", "1");
