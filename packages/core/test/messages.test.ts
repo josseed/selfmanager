@@ -108,6 +108,7 @@ class FakeAI implements AI {
   async brief() { return ""; }
   async digest() { return []; }
   async cluster() { return { topics: [] }; }
+  async areas() { return { areas: [] }; }
 }
 
 const WORK = "/h/.claude-work";

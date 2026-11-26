@@ -7,7 +7,7 @@ import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq } from "./contract";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
@@ -141,6 +141,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       brief: wrap(inner.brief.bind(inner)),
       digest: wrap(inner.digest.bind(inner)),
       cluster: wrap(inner.cluster.bind(inner)),
+      areas: wrap(inner.areas.bind(inner)),
     };
   }
 
@@ -467,6 +468,30 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (typeof b.dismissed !== "boolean") throw bad("invalid dismissed");
       const space = activeSpaceId();
       if (!analysis.dismiss(space, seg[1], b.dismissed)) throw notFound();
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "areas" && seg.length === 2) {
+      const b = (await readBody()) as AreaUpdateReq & Body;
+      const space = activeSpaceId();
+      if (!topics.areaOf(space, seg[1])) throw notFound();
+      const req: AreaUpdateReq = {};
+      if (b.name !== undefined) req.name = str(b, "name", 60)!.trim();
+      if (b.pinned !== undefined) {
+        if (typeof b.pinned !== "boolean") throw bad("invalid pinned");
+        req.pinned = b.pinned;
+      }
+      if (req.name === "") throw bad("invalid name");
+      topics.updateArea(space, seg[1], req);
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "topics" && seg.length === 3 && seg[2] === "area") {
+      const b = (await readBody()) as unknown as Partial<TopicAreaReq>;
+      const space = activeSpaceId();
+      const aid = (b as Body).areaId;
+      if (aid !== null && (typeof aid !== "string" || aid.length === 0 || aid.length > 200)) throw bad("invalid areaId");
+      if (!topics.setTopicArea(space, seg[1], aid as string | null)) throw notFound();
       return json(topics.map(space));
     }
 

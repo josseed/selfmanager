@@ -6,7 +6,7 @@ import { createT3Adapter } from "../src/agents/t3";
 import { NO_AI_MESSAGE, TopicEngine, freeSpot, readProjectFiles } from "../src/agents/topics";
 import type { AgentAdapter } from "../src/agents/types";
 import { createApp } from "../src/app";
-import type { AI, ClusterInput, ClusterOutput, DigestInput } from "../src/ai/types";
+import type { AI, AreasInput, AreasOutput, ClusterInput, ClusterOutput, DigestInput } from "../src/ai/types";
 import { AIError, createAI } from "../src/ai/shared";
 import type { AgentMap } from "../src/contract";
 import { seedDemo } from "../src/demo";
@@ -30,6 +30,11 @@ class FakeAI implements AI {
       })),
     };
   };
+  areaCalls: AreasInput[] = [];
+  /** Default: every topic goes to one area, reusing the existing one. */
+  areasFn: (i: AreasInput) => AreasOutput = (i) => ({
+    areas: i.topics.length ? [{ id: i.areas[0]?.id ?? "", name: "General", topicIds: i.topics.map((t) => t.id) }] : [],
+  });
   failDigest: Error | null = null;
   async ready() { return true; }
   async classify() { return []; }
@@ -44,6 +49,10 @@ class FakeAI implements AI {
     if (this.failDigest) throw this.failDigest;
     this.digests.push(sessions);
     return sessions.map((s) => ({ id: s.id, summary: `resumen ${s.title}`, keywords: ["k"], area: s.title.split(" ")[0] }));
+  }
+  async areas(i: AreasInput) {
+    this.areaCalls.push(i);
+    return this.areasFn(i);
   }
   async cluster(i: ClusterInput) {
     this.clusters.push(i);

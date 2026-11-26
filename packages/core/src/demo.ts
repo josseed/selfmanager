@@ -50,12 +50,20 @@ export function seedDemo(store: Store, now = new Date()) {
   });
 
   // Topics of the Agentes canvas (what the AI would have produced).
+  const areas = [
+    { id: "ar-pagos", spaceId: work.id, name: "Pagos y acceso", color: "#5e9cf0", pinned: false },
+    { id: "ar-calidad", spaceId: work.id, name: "Calidad del checkout", color: "#4cb782", pinned: false },
+    { id: "ar-soporte", spaceId: work.id, name: "Soporte y operación", color: "#a78bfa", pinned: true },
+    { id: "ar-personal", spaceId: "personal", name: "Proyectos personales", color: "#f0b35e", pinned: false },
+  ];
+  areas.forEach((a) => store.put("area", { ...a, nameByUser: false, createdAt: ago(now, 1000) }));
+  const areaOfTopic: Record<string, string> = { "tp-auth": "ar-pagos", "tp-calidad": "ar-calidad", "tp-blog": "ar-personal" };
   const topics = [
     { id: "tp-auth", spaceId: work.id, name: "Autenticación y pagos", summary: "Migración a OAuth y la nueva pasarela de pagos, con pruebas de reembolso.", x: 0, y: 0 },
     { id: "tp-calidad", spaceId: work.id, name: "Calidad del checkout", summary: "Tests intermitentes y revisión del PR de cupones.", x: 290, y: 0 },
     { id: "tp-blog", spaceId: "personal", name: "Blog personal", summary: "Migración del blog a Astro.", x: 0, y: 0 },
   ];
-  topics.forEach((t) => store.put("topic", { ...t, pinned: false, nameByUser: false, createdAt: ago(now, 1000) }));
+  topics.forEach((t) => store.put("topic", { ...t, pinned: false, nameByUser: false, createdAt: ago(now, 1000), areaId: areaOfTopic[t.id] }));
   const digests = [
     { id: "s1", projectId: "t3-pagos", summary: "Decide cómo rotar los refresh tokens al migrar a OAuth.", keywords: ["oauth", "tokens"], area: "autenticación" },
     { id: "s2", projectId: "t3-web", summary: "Reproduce un test intermitente del checkout.", keywords: ["tests", "checkout"], area: "checkout" },

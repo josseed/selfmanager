@@ -57,6 +57,19 @@ export interface ClusterOutput {
   topics: { id?: string; name: string; summary: string; sessionIds: string[] }[];
 }
 
+export interface AreasInput {
+  briefs: ProjectBriefText[];
+  topics: { id: string; name: string; summary: string; sessions: number }[];
+  areas: { id: string; name: string; pinned: boolean; nameByUser: boolean }[];
+  /** Topics that must stay in their area (moved by hand). */
+  fixed: { topicId: string; areaId: string }[];
+}
+
+export interface AreasOutput {
+  /** `id` empty ("") for a new area. */
+  areas: { id: string; name: string; topicIds: string[] }[];
+}
+
 export interface AI {
   /** Is the CLI installed and logged in for this account? */
   ready(): Promise<boolean>;
@@ -74,6 +87,8 @@ export interface AI {
   digest(briefs: ProjectBriefText[], sessions: DigestInput[]): Promise<DigestOutput[]>;
   /** Group sessions into topics (capable model). */
   cluster(input: ClusterInput): Promise<ClusterOutput>;
+  /** Spread topics into 3-6 stable areas with short Spanish names (capable model). */
+  areas(input: AreasInput): Promise<AreasOutput>;
 }
 
 /** What the core talks to: detection plus one AI per (provider, account) choice. */
