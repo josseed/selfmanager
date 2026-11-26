@@ -24,6 +24,9 @@ export interface Account {
   teamUrl?: string;
   /** Last sync error shown in Ajustes; null when fine. */
   error?: string | null;
+  /** Slack only, runtime (never stored): Socket Mode connection state, added to AppState.accounts. */
+  live?: "off" | "connecting" | "on" | "error";
+  liveError?: string;
 }
 
 /** Something inside an account that can be watched: channel, inbox, label, filter. */

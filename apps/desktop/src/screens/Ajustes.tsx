@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
 import { api, mapApi, type AgentMap, type AppState } from "../api";
 import { ConnectDialog } from "@/components/ConnectDialog";
+import { LiveDialog, LivePill } from "@/components/LiveDialog";
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { openExternal } from "@/lib/open";
 import { kindLabel, kindMark } from "../util";
@@ -134,6 +135,8 @@ function Row({ k, children }: { k: string; children: React.ReactNode }) {
 function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Run }) {
   const [connecting, setConnecting] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [liveFor, setLiveFor] = useState<string | null>(null);
+  const liveAccount = state.accounts.find((a) => a.id === liveFor) ?? null;
   const kinds = [...new Set(state.accounts.map((a) => a.kind))];
   return (
     <section>
@@ -153,7 +156,14 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
               <div key={a.id} className="flex items-center gap-2.5 px-3 py-1.5 pl-[42px]">
                 <span className="font-medium">{a.name}</span>
                 {a.error && <span className="min-w-0 truncate text-xs text-urgent" title={a.error}>{a.error}</span>}
+                {a.kind === "slack" && <LivePill account={a} />}
                 <span className="ml-auto flex items-center gap-1">
+                  {a.kind === "slack" && (a.live === undefined || a.live === "off" || a.live === "error") && (
+                    <Button variant="outline" size="xs" disabled={busy} onClick={() => setLiveFor(a.id)}>Activar en vivo</Button>
+                  )}
+                  {a.kind === "slack" && (a.live === "on" || a.live === "connecting" || a.live === "error") && (
+                    <Button variant="ghost" size="xs" disabled={busy} onClick={() => void run(() => api.disableLive(a.id))}>Desactivar</Button>
+                  )}
                   {confirmId === a.id ? (
                     <>
                       <span className="text-xs text-muted-foreground">¿Quitar esta cuenta?</span>
@@ -170,6 +180,7 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
           </div>
         ))}
       </div>
+      {liveAccount && <LiveDialog account={liveAccount} onClose={() => setLiveFor(null)} onState={(s) => { void run(async () => s); }} />}
       {connecting && <ConnectDialog connectors={state.connectors} onClose={() => setConnecting(false)} onState={(s) => { void run(async () => s); }} />}
     </section>
   );

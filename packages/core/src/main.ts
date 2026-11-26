@@ -41,11 +41,13 @@ const server = Bun.serve({
   fetch: app.fetch,
 });
 app.sync.start();
+void app.startLive(); // Slack Socket Mode for accounts with an app token
 
 console.log(`SM_READY ${server.port} ${token}`);
 
 const stop = () => {
   app.sync.stop();
+  app.live.stopAll();
   app.topics.stop();
   server.stop(true);
 };

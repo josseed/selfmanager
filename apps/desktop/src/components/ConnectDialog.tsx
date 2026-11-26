@@ -18,7 +18,7 @@ const BLURB: Record<string, string> = {
 };
 
 const SLACK_NEW_APP = "https://api.slack.com/apps?new_app=1&manifest_json=" + encodeURIComponent(JSON.stringify(slackManifest));
-const MANIFEST_PRETTY = JSON.stringify(slackManifest, null, 2);
+export const MANIFEST_PRETTY = JSON.stringify(slackManifest, null, 2);
 
 function Link({ url, children }: { url: string; children: React.ReactNode }) {
   return (
@@ -30,7 +30,7 @@ function Steps({ children }: { children: React.ReactNode }) {
   return <ol className="flex list-decimal flex-col gap-1.5 pl-4 text-xs text-muted-foreground marker:text-muted-foreground">{children}</ol>;
 }
 
-async function copyText(text: string) {
+export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text);
     return;

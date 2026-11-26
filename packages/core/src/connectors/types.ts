@@ -65,6 +65,8 @@ export interface MessageConnector {
   resolveText?(account: Account, text: string): Promise<string>;
   /** Team id and url of the account's workspace (Slack). Optional; used to open links in the native app. */
   workspace?(account: Account): Promise<{ teamId: string; teamUrl: string } | null>;
+  /** Slack Socket Mode: builds a Message (resolved labels, permalink) from a real-time message event. Optional. */
+  liveMessage?(account: Account, event: Record<string, any>): Promise<Message>;
   /** Send a reply you approved, in the same thread. Never called without an explicit user action. */
   sendReply?(account: Account, inReplyTo: Message, text: string): Promise<void>;
 }

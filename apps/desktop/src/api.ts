@@ -10,6 +10,7 @@ import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
+  LiveAccountReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
@@ -66,6 +67,9 @@ export const api = {
   /** Token kinds return when validated; oauth kinds stay open until the user approves in the browser (minutes). */
   connectAccount: (body: ConnectAccountReq) => post<AppState>("/accounts", body),
   removeAccount: (id: string) => post<AppState>(`/accounts/${enc(id)}/remove`, {}),
+  /** Slack real time: validates the xapp-… token, stores it in the Keychain and starts the socket. */
+  enableLive: (id: string, appToken: string) => post<AppState>(`/accounts/${enc(id)}/live`, { appToken } satisfies LiveAccountReq),
+  disableLive: (id: string) => post<AppState>(`/accounts/${enc(id)}/live/remove`, {}),
   listPlaces: (accountId: string) => call<Place[]>(`/accounts/${enc(accountId)}/places`),
   createMonitor: (body: MonitorReq) => post<AppState>("/monitors", body),
   updateMonitor: (id: string, body: MonitorReq) => post<AppState>(`/monitors/${enc(id)}`, body),

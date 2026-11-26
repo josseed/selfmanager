@@ -6,6 +6,7 @@ import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
+import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq } from "./contract";
 import { seedDemo } from "./demo";
@@ -70,6 +71,8 @@ export interface AppOptions {
   topicDebounce?: number;
   /** Runs /usr/bin/open (tests pass a fake). */
   openRunner?: OpenRunner;
+  /** Slack Socket Mode plumbing; tests pass fakes (no network). Default: global fetch and WebSocket. */
+  live?: { fetch?: typeof fetch; createSocket?: (url: string) => SocketLike; timers?: Timers; random?: () => number };
 }
 
 const PLACE_KINDS = new Set<string>(["channel", "inbox", "label", "filter", "dm"]);
@@ -100,7 +103,7 @@ function parseChoice(raw: string | null): AiChoice | null {
   return null;
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, dataDir = join(tmpdir(), "selfmanager-data") }: AppOptions) {
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, dataDir = join(tmpdir(), "selfmanager-data"), live: liveOpts }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
@@ -166,6 +169,37 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), () => analysis.step());
   const sending = new Set<string>(); // items with a reply in flight
 
+  // Slack in real time (Socket Mode). The xapp token lives in the Keychain as `account:<id>:app`.
+  const liveFetch = liveOpts?.fetch ?? globalThis.fetch; // not `fetch`: createApp has its own handler with that name
+  const appKey = (accountId: string) => `account:${accountId}:app`;
+  const threadsKey = (accountId: string) => `live.threads.${accountId}`;
+  const live = new SlackLive({
+    fetch: liveFetch,
+    createSocket: liveOpts?.createSocket ?? ((url) => new WebSocket(url) as unknown as SocketLike),
+    timers: liveOpts?.timers,
+    random: liveOpts?.random,
+    userToken: (account) => secrets.get(`account:${account.id}`),
+    build: async (account, event) => {
+      const c = registry.get(account.kind);
+      if (!c?.liveMessage) throw new Error("connector without live support");
+      return c.liveMessage(account, event);
+    },
+    deliver: (account, messages) => engine.ingest(account, messages, "direct"),
+    participated: (account, key) =>
+      store.list("item", account.spaceId).some((i) => i.repliedAt !== null && i.message?.accountId === account.id && i.message.threadKey === key),
+    threadStore: (account) => ({
+      load: () => {
+        try {
+          const v = JSON.parse(store.getSetting(threadsKey(account.id)) ?? "[]");
+          return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+        } catch {
+          return [];
+        }
+      },
+      save: (keys) => store.setSetting(threadsKey(account.id), JSON.stringify(keys)),
+    }),
+  });
+
   const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
 
   function activeSpaceId(): string {
@@ -212,7 +246,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       snoozed: buildSnoozed(items),
       resolved: buildResolved(items),
       monitors,
-      accounts,
+      accounts: accounts.map((a) => (registry.get(a.kind)?.liveMessage ? { ...a, ...live.view(a.id) } : a)),
       agents: { projects, sessions, unassigned: all.filter((p) => p.spaceId === null), error: sync.error },
       tools: { t3: sync.detection },
       notices: notices.visible(spaceId).map(({ id, itemId, title, body }) => ({ id, itemId, title, body })),
@@ -578,9 +612,33 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       return json(await state());
     }
 
+    if (seg[0] === "accounts" && seg[2] === "live" && (seg.length === 3 || (seg.length === 4 && seg[3] === "remove"))) {
+      notDemo();
+      const { account, connector } = activeAccount(seg[1]);
+      if (!connector.liveMessage) throw bad("live is not available for this account");
+      if (seg.length === 4) {
+        live.stop(account.id);
+        store.deleteSettings(threadsKey(account.id));
+        await secrets.remove(appKey(account.id)).catch(() => {});
+        return json(await state());
+      }
+      const appToken = str(await readBody(), "appToken", 500)!.trim();
+      try {
+        await openConnection(liveFetch, appToken); // checks xapp- prefix and apps.connections.open
+      } catch (e) {
+        throw bad(e instanceof Error ? e.message : "invalid app token");
+      }
+      await secrets.set(appKey(account.id), appToken);
+      live.start(account, appToken);
+      return json(await state());
+    }
+
     if (seg[0] === "accounts" && seg[2] === "remove" && seg.length === 3) {
       const account = store.get("account", seg[1]);
       if (!account || account.spaceId !== activeSpaceId()) throw notFound();
+      live.stop(account.id);
+      store.deleteSettings(threadsKey(account.id));
+      await secrets.remove(appKey(account.id)).catch(() => {});
       const connector = registry.get(account.kind);
       if (connector && store.getSetting("demo") !== "1") {
         try {
@@ -796,5 +854,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics, analysis };
+  /** Starts the sockets of every Slack account that has an app token in the Keychain (called once at startup). */
+  async function startLive() {
+    if (store.getSetting("demo") === "1") return;
+    for (const account of store.list("account")) {
+      if (!registry.get(account.kind)?.liveMessage) continue;
+      const t = await secrets.get(appKey(account.id)).catch(() => null);
+      if (t) live.start(account, t);
+    }
+  }
+
+  return { fetch, state, sync, registry, topics, analysis, live, startLive };
 }
