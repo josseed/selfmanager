@@ -192,6 +192,26 @@ Los agentes corren con **Sonnet**; Opus solo define contratos, integra y revisa.
 | **Discord** | `core/src/connectors/discord.ts` | Bot: canales, menciones y respuestas a nombre del bot. |
 | **UI** | `apps/desktop/src/**` | Conectar Google y Discord; aviso "se enviará como el bot". |
 
+### Ola 4 · Agentes ordenados por temas
+
+**Objetivo:** en Agentes, un lienzo donde las sesiones de T3 del espacio se agrupan solas por tema. Solo entran los proyectos asociados al espacio activo; un tema puede juntar sesiones de varios de ellos.
+
+**Flujo (automático, en segundo plano, con la IA elegida para el espacio):**
+
+1. **Ficha del proyecto.** El núcleo lee, en solo lectura y con tope de tamaño, `README*`, `CLAUDE.md`, `AGENTS.md`, `package.json` / `Cargo.toml` / `pyproject.toml` y `docs/PLAN.md`. Con eso, la IA capaz escribe una ficha corta: qué es, sus partes y su vocabulario. La IA no tiene herramientas ni ejecuta nada: solo recibe el texto. La ficha se rehace cuando cambia el hash de esos archivos.
+2. **Resumen por sesión.** De cada sesión se toman el título, el primer pedido y los últimos mensajes (`t3 thread show --json --messages N`), recortados y tratados como datos. La IA rápida procesa lotes de ~10 y devuelve por sesión un resumen de 1 línea, palabras clave y la parte del proyecto donde se trabaja. Solo procesa lo nuevo o lo que cambió (`updatedAt`). La primera vez, solo los últimos 30 días; lo más antiguo queda en "Sin tema".
+3. **Temas.** La IA capaz recibe las fichas, los resúmenes y los temas actuales, y devuelve temas (nombre, resumen de qué se está haciendo, sesiones). Las sesiones nuevas se asignan al tema existente o abren uno nuevo; "Reordenar" rehace todo. **Lo que el usuario fijó manda:** nombres editados, sesiones movidas a mano y temas fijados no se tocan.
+4. **Lienzo.** Cada tema es una isla con nombre, resumen, estado agregado (trabajando / te espera / terminó / falló) y sus sesiones como tarjetas. Las tarjetas muestran el estado, el título, el resumen, el proyecto y hace cuánto. El lienzo es propio (pan y zoom con transform y pointer events, sin librería ni Popper) y la posición de cada isla se guarda. Clic en una tarjeta abre la sesión en T3; arrastrar una tarjeta a otra isla la mueve. Se puede renombrar o fijar un tema con un Dialog, y hay un botón "Reordenar" con el progreso visible ("Leyendo 12 de 40 sesiones…").
+
+**Modelo nuevo:** `ProjectBrief { projectId, hash, text, updatedAt }`, `SessionDigest { sessionId, updatedAt, summary, keywords, area }`, `Topic { id, spaceId, name, summary, pinned, nameEditedByUser, x, y }` y `SessionTopic { sessionId, topicId, manual }`.
+
+**Rutas:** `GET /agents/map`, `POST /agents/map/reorder`, `POST /topics/:id` (renombrar, fijar, mover isla), `POST /sessions/:id/topic` (mover a mano) y `POST /topics/merge`.
+
+| Agente | Archivos | Entrega |
+|---|---|---|
+| **Núcleo** | `core/src/agents/topics.ts` (nuevo), `t3.ts` (`readThread`), `ai/*` (`brief`, `digest`, `cluster`), `app.ts`, `contract.ts`, `model.ts` | Las fichas, los resúmenes incrementales, los temas que respetan lo manual, las rutas y el progreso. Pruebas con una IA y un T3 falsos. |
+| **Lienzo** | `apps/desktop/src/screens/Agentes.tsx`, `components/canvas/*` | El lienzo con pan y zoom, las islas, las tarjetas, arrastrar y soltar, los Dialogs de tema y el progreso. Sin Popper. |
+
 ### Lo que necesita al usuario
 
 | Cuándo | Qué |
