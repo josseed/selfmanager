@@ -79,3 +79,15 @@ export const api = {
   /** Opens an https link in its native app (T3 Code, Slack) or the default browser. */
   open: (url: string) => post<{ ok: true }>("/open", { url }),
 };
+
+// Wave 4: Agentes canvas (kept apart from `api` so it merges cleanly with the `open` call)
+import type { AgentMap, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
+export type { AgentMap, TopicView, SessionCard, MapProgress, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
+
+export const mapApi = {
+  agentMap: () => call<AgentMap>("/agents/map"),
+  reorderMap: () => post<AgentMap>("/agents/map/reorder", {}),
+  updateTopic: (id: string, body: TopicUpdateReq) => post<AgentMap>(`/topics/${enc(id)}`, body),
+  mergeTopics: (from: string, into: string) => post<AgentMap>("/topics/merge", { from, into } satisfies TopicMergeReq),
+  moveSession: (id: string, topicId: string | null) => post<AgentMap>(`/sessions/${enc(id)}/topic`, { topicId } satisfies SessionTopicReq),
+};
