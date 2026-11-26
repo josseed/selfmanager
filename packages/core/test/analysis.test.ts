@@ -4,7 +4,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createT3Adapter, DEFAULT_PROVIDERS, readModels } from "../src/agents/t3";
-import { AnalysisEngine, AnalysisError, analysisProjectIds, analysisTitle, parseReply, suggestedContextPath } from "../src/agents/analysis";
+import { AnalysisEngine, AnalysisError, analysisProjectIds, analysisTitle, loadQueue, parseReply, suggestedContextPath } from "../src/agents/analysis";
 import { TopicEngine } from "../src/agents/topics";
 import type { AgentAdapter, AgentModel } from "../src/agents/types";
 import { createApp } from "../src/app";
@@ -240,6 +240,32 @@ describe("topes", () => {
     expect(adapter.starts.length).toBe(3);
   });
 
+  test("manual con 2 corriendo queda en cola y parte cuando se libera un cupo", async () => {
+    for (let i = 0; i < 3; i++) {
+      putSession(`q${i}`, "pa", 30);
+      topicWith(`tq${i}`, [`q${i}`]);
+    }
+    await engine.analyzeTopic("s1", "tq0");
+    await engine.analyzeTopic("s1", "tq1");
+    expect(adapter.starts.length).toBe(2);
+    await engine.analyzeTopic("s1", "tq2"); // no slot: queued, no error
+    expect(adapter.starts.length).toBe(2);
+    await engine.analyzeTopic("s1", "tq2"); // queued once only
+    expect(loadQueue(store, "s1")).toEqual(["tq2"]);
+    await engine.launchQueued("s1");
+    expect(adapter.starts.length).toBe(2); // still full
+    adapter.finish(runs()[0]!.threadId, null);
+    await engine.poll();
+    await engine.launchQueued("s1");
+    expect(adapter.starts.length).toBe(3);
+    expect(loadQueue(store, "s1")).toEqual([]);
+  });
+
+  test("manual sin sesiones nuevas avisa en vez de no hacer nada", async () => {
+    topicWith("tvacio", []);
+    await expect(engine.analyzeTopic("s1", "tvacio")).rejects.toThrow("No hay nada nuevo que analizar");
+  });
+
   test("máximo 6 threads por día; el manual lo ignora; vuelve a las 24 h", async () => {
     for (let i = 0; i < 8; i++) {
       putSession(`s${i}`, "pa", 30);
@@ -262,7 +288,7 @@ describe("topes", () => {
     // manual ignores the daily cap (the two topics left without a run in the last 6 h)
     await engine.analyzeTopic("s1", "t6");
     expect(adapter.starts.length).toBe(7);
-    await engine.analyzeTopic("s1", "t6"); // already running for that topic
+    await expect(engine.analyzeTopic("s1", "t6")).rejects.toThrow("Ya hay un análisis en curso para este tema");
     expect(adapter.starts.length).toBe(7);
 
     now += 25 * 3_600_000;

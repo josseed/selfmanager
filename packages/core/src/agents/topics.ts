@@ -13,7 +13,7 @@ import type { AI } from "../ai/types";
 import type { AgentMap, MapProgress, SessionCard, TopicUpdateReq, TopicView } from "../contract";
 import type { AgentProject, AgentSession, AnalysisRun, SessionAnalysis, SessionDigest, Topic } from "../model";
 import type { Store } from "../store";
-import { analysisProjectIds, buildAnalysisView, type AnalysisEngine } from "./analysis";
+import { analysisProjectIds, buildAnalysisView, loadQueue, type AnalysisEngine } from "./analysis";
 import type { AgentAdapter } from "./types";
 
 export const NO_AI_MESSAGE = "Elige una IA en Ajustes para ordenar las sesiones";
@@ -407,6 +407,7 @@ export class TopicEngine {
       if (tid && topicIds.has(tid)) by.set(tid, [...(by.get(tid) ?? []), card(s)]);
       else unsorted.push(card(s));
     }
+    const queued = new Set(loadQueue(store, spaceId));
     const views = topics.map((t): TopicView => {
       const list = by.get(t.id) ?? [];
       const counts: TopicView["counts"] = {};
@@ -420,10 +421,13 @@ export class TopicEngine {
         analysisSummary: latest?.topicSummary ?? null, analyzedAt: latest?.finishedAt ?? null,
         flags: { olvidadas: live.filter((v) => v === "olvidada").length, innecesarias: live.filter((v) => v === "innecesaria").length },
         analyzing: working ? { url: working.url } : null,
+        queued: !working && queued.has(t.id),
       };
     });
     const analysis = this.analysis?.view(spaceId) ?? buildAnalysisView(store, spaceId, null);
-    return { topics: views, unsorted, progress: this.progress(spaceId), analysis };
+    const unsortedRun = [...runs.values()].find((r) => r.topicId === null && r.status === "working");
+    const unsortedAnalysis = { analyzing: unsortedRun ? { url: unsortedRun.url } : null, queued: !unsortedRun && queued.has("") };
+    return { topics: views, unsorted, unsortedAnalysis, progress: this.progress(spaceId), analysis };
   }
 
   topicOf(spaceId: string, id: string): Topic | null {

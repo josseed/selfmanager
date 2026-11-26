@@ -48,6 +48,7 @@ export function TopicTile({ topic, unsorted, onOpen }: { topic: TopicView; unsor
             <span className="size-2 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />analizando
           </span>
         )}
+        {!topic.analyzing && topic.queued && <span className="text-info" title="Empieza cuando termine uno de los análisis en curso">en cola</span>}
         {newest && <span className="ml-auto shrink-0">{ago(newest)}</span>}
       </span>
     </button>

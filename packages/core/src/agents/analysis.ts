@@ -53,6 +53,17 @@ export class AnalysisError extends Error {
 const clip = (s: string, n: number) => (s.length > n ? s.slice(0, n) : s);
 const settingsKey = (spaceId: string) => `analysis:${spaceId}`;
 const snapKey = (runId: string) => `analysis-snap:${runId}`;
+const queueKey = (spaceId: string) => `analysis-queue:${spaceId}`;
+/** Topics waiting for a free slot after a manual "Analizar ahora" ("" = Sin tema). */
+export function loadQueue(store: Store, spaceId: string): string[] {
+  try {
+    const v = JSON.parse(store.getSetting(queueKey(spaceId)) ?? "[]");
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+const saveQueue = (store: Store, spaceId: string, q: string[]) => store.setSetting(queueKey(spaceId), JSON.stringify(q));
 
 export const defaultSettings = (): AnalysisSettings => ({ enabled: false, contextPath: null, model: { ...DEFAULT_MODEL }, t3ProjectId: null });
 
@@ -451,17 +462,29 @@ export class AnalysisEngine {
     }).catch(() => undefined);
   }
 
-  /** Manual: analyze one topic now ("unsorted" is passed as null). Ignores the daily cap. Throws AnalysisError (409). */
+  /**
+   * Manual: analyze one topic now ("unsorted" is passed as null). Ignores the daily cap. When the
+   * space already runs MAX_RUNNING analyses the topic is queued and starts when a slot frees up.
+   * Throws AnalysisError (409) with a message for the user when nothing can be done.
+   */
   analyzeTopic(spaceId: string, topicId: string | null): Promise<void> {
     return this.serial(async () => {
       const s = this.ready(spaceId);
       if (!s) throw new AnalysisError(409, "Activa el análisis en Ajustes primero");
       const det = await this.adapter.detect().catch(() => null);
       if (!det?.installed || !det.running) throw new AnalysisError(409, "T3 no está disponible");
-      if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) return;
-      if (this.runningCount(spaceId) >= MAX_RUNNING) return;
+      if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) {
+        throw new AnalysisError(409, "Ya hay un análisis en curso para este tema");
+      }
       const sessions = this.eligible(spaceId).get(topicId);
-      if (!sessions?.length) return;
+      if (!sessions?.length) {
+        throw new AnalysisError(409, "No hay nada nuevo que analizar: las sesiones de más de 1 día ya están analizadas y no cambiaron");
+      }
+      if (this.runningCount(spaceId) >= MAX_RUNNING) {
+        const q = loadQueue(this.store, spaceId);
+        if (!q.includes(topicId ?? "")) saveQueue(this.store, spaceId, [...q, topicId ?? ""]);
+        return;
+      }
       try {
         await this.launch(spaceId, s, topicId, sessions);
       } catch {
@@ -578,6 +601,7 @@ export class AnalysisEngine {
     this.stepping = true;
     try {
       await this.poll();
+      for (const sp of this.store.list("space")) await this.launchQueued(sp.id);
       if (this.now() - this.lastAuto >= AUTO_INTERVAL_MS) {
         this.lastAuto = this.now();
         for (const sp of this.store.list("space")) await this.launchDue(sp.id);
@@ -587,6 +611,32 @@ export class AnalysisEngine {
     } finally {
       this.stepping = false;
     }
+  }
+
+  /** Starts queued manual requests while there are free slots (ignores the daily cap). Never throws. */
+  launchQueued(spaceId: string): Promise<void> {
+    return this.serial(async () => {
+      let q = loadQueue(this.store, spaceId);
+      if (!q.length) return;
+      const s = this.ready(spaceId);
+      if (!s) { saveQueue(this.store, spaceId, []); return; }
+      const eligible = this.eligible(spaceId);
+      while (q.length && this.runningCount(spaceId) < MAX_RUNNING) {
+        const key = q[0]!;
+        const topicId = key === "" ? null : key;
+        q = q.slice(1);
+        saveQueue(this.store, spaceId, q);
+        if (topicId && !this.store.get("topic", topicId)) continue;
+        if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) continue;
+        const sessions = eligible.get(topicId);
+        if (!sessions?.length) continue;
+        try {
+          await this.launch(spaceId, s, topicId, sessions);
+        } catch {
+          return; // recorded in errors
+        }
+      }
+    }).catch(() => undefined);
   }
 
   /** The topic engine finished a run: launch what is due for that space. Never throws. */

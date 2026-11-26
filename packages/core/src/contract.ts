@@ -206,6 +206,8 @@ export interface AgentMap {
   topics: TopicView[];
   /** Sessions with no topic, newest first. */
   unsorted: SessionCard[];
+  /** Analysis state of "Sin tema" (same meaning as TopicView.analyzing / queued). */
+  unsortedAnalysis: { analyzing: { url: string } | null; queued: boolean };
   progress: MapProgress;
   /** Wave 5: analysis settings and state of the active space. */
   analysis: AnalysisView;
@@ -245,6 +247,8 @@ export interface TopicView {
   flags: { olvidadas: number; innecesarias: number };
   /** Analysis thread currently running for this topic, if any. */
   analyzing: { url: string } | null;
+  /** "Analizar ahora" was pressed while the space already had its maximum of analyses running: it starts when one ends. */
+  queued: boolean;
 }
 
 export interface SessionCard {

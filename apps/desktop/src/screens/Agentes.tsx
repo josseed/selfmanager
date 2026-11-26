@@ -29,7 +29,8 @@ function unsortedTopic(map: AgentMap): TopicView {
   return {
     id: UNSORTED_ID, name: "Sin tema", summary: "Más antiguas de 30 días o aún sin leer.", pinned: false, x: 0, y: 0,
     sessions: s, counts: countsOf(s), analysisSummary: null, analyzedAt: null,
-    flags: { olvidadas: forgotten, innecesarias: needless }, analyzing: null,
+    flags: { olvidadas: forgotten, innecesarias: needless },
+    analyzing: map.unsortedAnalysis?.analyzing ?? null, queued: map.unsortedAnalysis?.queued ?? false,
   };
 }
 
@@ -95,7 +96,7 @@ export function Agentes({ state }: { state: AppState }) {
         unsorted={openTopic.id === UNSORTED_ID}
         others={topics.filter((t) => t.id !== openTopic.id)}
         onBack={() => setOpenTopicId(null)}
-        onAnalyze={() => void run(() => mapApi.analyzeTopic(openTopic.id))}
+        onAnalyze={() => mapApi.analyzeTopic(openTopic.id).then((res) => { setMap(res); setError(null); })}
         onRename={(name) => void run(() => mapApi.updateTopic(openTopic.id, { name }))}
         onPin={(pinned) => void run(() => mapApi.updateTopic(openTopic.id, { pinned }))}
         onMerge={(into) => { setOpenTopicId(into); void run(() => mapApi.mergeTopics(openTopic.id, into)); }}

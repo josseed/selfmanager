@@ -1,3 +1,4 @@
+import { openExternal } from "@/lib/open";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import type { SessionCard, TopicView } from "@/api";
@@ -20,7 +21,8 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
   others: TopicView[];
   unsorted?: boolean;
   onBack: () => void;
-  onAnalyze: () => void;
+  /** Rejects with the core's message (e.g. nothing new to analyze). */
+  onAnalyze: () => Promise<void>;
   onRename: (name: string) => void;
   onPin: (pinned: boolean) => void;
   onMerge: (into: string) => void;
@@ -33,6 +35,22 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
   const [showDismissed, setShowDismissed] = useState(false);
   const sections = useMemo(() => sectionSessions(topic.sessions), [topic.sessions]);
   const analyzing = !!topic.analyzing;
+  const queued = !analyzing && topic.queued;
+  const [starting, setStarting] = useState(false);
+  const [note, setNote] = useState<{ text: string; tone: "info" | "urgent" } | null>(null);
+  const analyze = async () => {
+    setStarting(true);
+    setNote(null);
+    try {
+      await onAnalyze();
+    } catch (e) {
+      setNote({ text: e instanceof Error ? e.message : String(e), tone: "urgent" });
+    } finally {
+      setStarting(false);
+    }
+  };
+  // Clear a stale note once the analysis actually starts or gets queued.
+  useEffect(() => { if (analyzing || queued) setNote(null); }, [analyzing, queued]);
 
   // Esc goes back, unless a dialog is open (it closes itself first).
   useEffect(() => {
@@ -50,12 +68,20 @@ export function TopicDetail({ topic, others, unsorted, onBack, onAnalyze, onRena
         <ChevronRight className="size-3 text-muted-foreground" />
         <h1 className="min-w-0 truncate text-[13px] font-medium">{topic.name}</h1>
         <div className="ml-auto flex shrink-0 items-center gap-2">
+          {note && <span className={`max-w-[360px] truncate text-[11px] ${note.tone === "urgent" ? "text-urgent" : "text-info"}`} title={note.text}>{note.text}</span>}
+          {analyzing && topic.analyzing && (
+            <button type="button" onClick={() => void openExternal(topic.analyzing!.url)} className="text-[11px] text-info hover:underline">Ver en T3</button>
+          )}
           <Button
-            variant="outline" size="xs" disabled={analyzing} onClick={onAnalyze}
-            title={analyzing ? "Ya hay un análisis en curso para este tema." : "Analiza ahora las sesiones de más de 1 día de este tema."}
+            variant="outline" size="xs" disabled={analyzing || queued || starting} onClick={() => void analyze()}
+            title={
+              analyzing ? "Ya hay un análisis en curso para este tema."
+                : queued ? "Ya hay 2 análisis corriendo en este espacio: este empieza cuando termine uno."
+                : "Analiza ahora las sesiones de más de 1 día de este tema."
+            }
           >
-            {analyzing && <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />}
-            Analizar ahora
+            {(analyzing || starting) && <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />}
+            {starting ? "Iniciando…" : analyzing ? "Analizando…" : queued ? "En cola" : "Analizar ahora"}
           </Button>
           {!unsorted && (
             <>

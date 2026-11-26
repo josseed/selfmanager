@@ -8,7 +8,7 @@ const card = (id: string, status: SessionCard["status"], verdict?: NonNullable<S
 });
 const topic = (id: string, counts: TopicView["counts"], olvidadas = 0, pinned = false): TopicView => ({
   id, name: id, summary: "", pinned, x: 0, y: 0, sessions: [], counts, analysisSummary: null, analyzedAt: null,
-  flags: { olvidadas, innecesarias: 0 }, analyzing: null,
+  flags: { olvidadas, innecesarias: 0 }, analyzing: null, queued: false,
 });
 
 describe("sectionSessions", () => {
