@@ -6,6 +6,16 @@ import type { Item, Message, Verdict } from "../model";
 import { AIError } from "./cli";
 import {
   AGENT_SYSTEM,
+  BRIEF_SYSTEM,
+  CLUSTER_SCHEMA,
+  CLUSTER_SYSTEM,
+  CLUSTER_TASK,
+  DIGEST_SCHEMA,
+  DIGEST_SYSTEM,
+  DIGEST_TASK,
+  briefUser,
+  briefsBlock,
+  sessionBlock,
   CLASSIFY_SCHEMA,
   CLASSIFY_SYSTEM,
   DRAFT_SYSTEM,
@@ -15,7 +25,7 @@ import {
   messageBlock,
   messagesBlock,
 } from "./prompts";
-import type { AI, Classification } from "./types";
+import type { AI, BriefInput, Classification, ClusterInput, ClusterOutput, DigestInput, DigestOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -60,6 +70,12 @@ export interface Backend {
 export const BATCH_SIZE = 30;
 export const CLASSIFY_TIMEOUT_MS = 60_000;
 export const DRAFT_TIMEOUT_MS = 120_000;
+export const DIGEST_BATCH = 10;
+const DIGEST_TIMEOUT_MS = 90_000;
+const CLUSTER_TIMEOUT_MS = 180_000;
+const MAX_BRIEF = 3000;
+const MAX_TOPIC_NAME = 80;
+const MAX_TOPIC_SUMMARY = 300;
 const MAX_TITLE = 90;
 const MAX_DRAFT = 4000;
 const MAX_PROMPT = 8000;
@@ -223,5 +239,94 @@ export function createAI(rawBackend: Backend): AI {
     return `${text.trim().slice(0, MAX_PROMPT)}${context}`;
   }
 
-  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt };
+  const flat = (v: unknown, max: number): string => {
+    if (typeof v !== "string") return "";
+    const t = v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim();
+    return t.length > max ? `${t.slice(0, max - 1).trimEnd()}…` : t;
+  };
+
+  function parseJson(text: string): Record<string, unknown> {
+    try {
+      const j = JSON.parse(unfence(text)) as unknown;
+      if (j && typeof j === "object" && !Array.isArray(j)) return j as Record<string, unknown>;
+    } catch {
+      /* fall through */
+    }
+    throw new AIError("La IA devolvió un formato inesperado");
+  }
+
+  async function brief(project: BriefInput): Promise<string> {
+    const text = await backend.run({ tier: "smart", system: BRIEF_SYSTEM, user: briefUser(project), timeoutMs: DRAFT_TIMEOUT_MS });
+    return text.trim().slice(0, MAX_BRIEF);
+  }
+
+  async function digest(briefs: ProjectBriefText[], sessions: DigestInput[]): Promise<DigestOutput[]> {
+    const out: DigestOutput[] = [];
+    for (let i = 0; i < sessions.length; i += DIGEST_BATCH) {
+      const batch = sessions.slice(i, i + DIGEST_BATCH);
+      const text = await backend.run({
+        tier: "fast",
+        system: DIGEST_SYSTEM,
+        user: `${briefsBlock(briefs)}\n\n<sesiones>\n${batch.map(sessionBlock).join("\n")}\n</sesiones>\n\n${DIGEST_TASK}`,
+        schema: DIGEST_SCHEMA,
+        timeoutMs: DIGEST_TIMEOUT_MS,
+      });
+      const known = new Set(batch.map((s) => s.id));
+      const seen = new Set<string>();
+      const results = parseJson(text).results;
+      for (const r of Array.isArray(results) ? results : []) {
+        if (!r || typeof r !== "object") continue;
+        const o = r as Record<string, unknown>;
+        if (typeof o.id !== "string" || !known.has(o.id) || seen.has(o.id)) continue;
+        const summary = flat(o.summary, 160);
+        if (!summary) continue;
+        seen.add(o.id);
+        const keywords = (Array.isArray(o.keywords) ? o.keywords : []).map((k) => flat(k, 30)).filter(Boolean).slice(0, 8);
+        out.push({ id: o.id, summary, keywords, area: flat(o.area, 60) });
+      }
+    }
+    return out;
+  }
+
+  async function cluster(input: ClusterInput): Promise<ClusterOutput> {
+    const topicsBlock = input.topics
+      .map(
+        (t) =>
+          `<tema id="${esc(t.id)}" fijado="${t.pinned}" nombre-del-usuario="${t.nameByUser}">\n<nombre>${esc(t.name)}</nombre>\n<resumen>${esc(t.summary)}</resumen>\n</tema>`,
+      )
+      .join("\n");
+    const fixedBlock = input.fixed.map((f) => `<fija sesion="${esc(f.sessionId)}" tema="${esc(f.topicId)}" />`).join("\n");
+    const sessions = input.digests
+      .map(
+        (d) =>
+          `<sesion id="${esc(d.id)}" proyecto="${esc(d.project)}" area="${esc(d.area)}">\n<titulo>${esc(d.title.slice(0, 200))}</titulo>\n<resumen>${esc(d.summary)}</resumen>\n<palabras>${esc(d.keywords.join(", "))}</palabras>\n</sesion>`,
+      )
+      .join("\n");
+    const text = await backend.run({
+      tier: "smart",
+      system: CLUSTER_SYSTEM,
+      user: `${briefsBlock(input.briefs)}\n\n<temas-actuales>\n${topicsBlock}\n</temas-actuales>\n\n<fijas>\n${fixedBlock}\n</fijas>\n\n<sesiones>\n${sessions}\n</sesiones>\n\n${CLUSTER_TASK}`,
+      schema: CLUSTER_SCHEMA,
+      timeoutMs: CLUSTER_TIMEOUT_MS,
+    });
+    const knownSessions = new Set(input.digests.map((d) => d.id));
+    for (const f of input.fixed) knownSessions.add(f.sessionId);
+    const knownTopics = new Set(input.topics.map((t) => t.id));
+    const raw = parseJson(text).topics;
+    const topics: ClusterOutput["topics"] = [];
+    const usedIds = new Set<string>();
+    for (const t of Array.isArray(raw) ? raw : []) {
+      if (!t || typeof t !== "object") continue;
+      const o = t as Record<string, unknown>;
+      const name = flat(o.name, MAX_TOPIC_NAME);
+      if (!name) continue;
+      const id = typeof o.id === "string" && knownTopics.has(o.id) && !usedIds.has(o.id) ? o.id : undefined;
+      if (id) usedIds.add(id);
+      const ids = (Array.isArray(o.sessionIds) ? o.sessionIds : []).filter((s): s is string => typeof s === "string" && knownSessions.has(s));
+      topics.push({ ...(id ? { id } : {}), name, summary: flat(o.summary, MAX_TOPIC_SUMMARY), sessionIds: [...new Set(ids)] });
+    }
+    return { topics };
+  }
+
+  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster };
 }

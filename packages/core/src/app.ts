@@ -1,9 +1,10 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
+import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq } from "./contract";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
@@ -59,6 +60,8 @@ export interface AppOptions {
   secrets?: ConnectorContext["secrets"];
   /** Minimum ms between message-engine passes of the scheduled loop. */
   messageInterval?: number;
+  /** Wait (ms) after the sync sees changed sessions before the automatic topic run. Default 20 s. */
+  topicDebounce?: number;
 }
 
 const PLACE_KINDS = new Set<string>(["channel", "inbox", "label", "filter", "dm"]);
@@ -89,7 +92,7 @@ function parseChoice(raw: string | null): AiChoice | null {
   return null;
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval }: AppOptions) {
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
@@ -127,6 +130,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       summarize: wrap(inner.summarize.bind(inner)),
       draft: wrap(inner.draft.bind(inner)),
       agentPrompt: wrap(inner.agentPrompt.bind(inner)),
+      brief: wrap(inner.brief.bind(inner)),
+      digest: wrap(inner.digest.bind(inner)),
+      cluster: wrap(inner.cluster.bind(inner)),
     };
   }
 
@@ -146,7 +152,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
 
   const notices = new Notices(store);
   const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices });
-  const sync = new Sync(store, adapter, intervals, engine, notices);
+  const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce });
+  const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId));
   const sending = new Set<string>(); // items with a reply in flight
 
   const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
@@ -322,6 +329,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const messages = got.some((m) => m.id === message.id) ? got : [...got, message];
       return json({ messages, focusId: message.id } satisfies ThreadRes);
     }
+    if (req.method === "GET" && pathname === "/agents/map") return json(topics.map(activeSpaceId()));
     if (!post) throw notFound();
 
     const readBody = async (): Promise<Body> => {
@@ -384,6 +392,52 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (pathname === "/agents/refresh") {
       await sync.tick();
       return json(await state());
+    }
+
+    if (pathname === "/agents/map/reorder") {
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      void topics.start(space, "full");
+      return json(topics.map(space));
+    }
+
+    if (pathname === "/topics/merge") {
+      const b = (await readBody()) as unknown as Partial<TopicMergeReq>;
+      const space = activeSpaceId();
+      const from = str(b as Body, "from", 200)!;
+      const into = str(b as Body, "into", 200)!;
+      if (from === into) throw bad("invalid merge");
+      if (!topics.mergeTopics(space, from, into)) throw notFound();
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "topics" && seg.length === 2) {
+      const b = (await readBody()) as TopicUpdateReq & Body;
+      const space = activeSpaceId();
+      if (!topics.topicOf(space, seg[1])) throw notFound();
+      const req: TopicUpdateReq = {};
+      if (b.name !== undefined) req.name = str(b, "name", 80)!.trim();
+      if (b.pinned !== undefined) {
+        if (typeof b.pinned !== "boolean") throw bad("invalid pinned");
+        req.pinned = b.pinned;
+      }
+      for (const k of ["x", "y"] as const) {
+        if (b[k] === undefined) continue;
+        if (typeof b[k] !== "number" || !Number.isFinite(b[k]) || Math.abs(b[k] as number) > 1e6) throw bad(`invalid ${k}`);
+        req[k] = b[k] as number;
+      }
+      if (req.name === "") throw bad("invalid name");
+      topics.updateTopic(space, seg[1], req);
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "sessions" && seg.length === 3 && seg[2] === "topic") {
+      const b = (await readBody()) as unknown as Partial<SessionTopicReq>;
+      const space = activeSpaceId();
+      const tid = (b as Body).topicId;
+      if (tid !== null && (typeof tid !== "string" || tid.length === 0 || tid.length > 200)) throw bad("invalid topicId");
+      if (!topics.moveSession(space, seg[1], tid as string | null)) throw notFound();
+      return json(topics.map(space));
     }
 
     if (seg[0] === "agents" && seg[1] === "projects" && seg.length === 3) {
@@ -642,5 +696,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry };
+  return { fetch, state, sync, registry, topics };
 }

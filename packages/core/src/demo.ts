@@ -44,6 +44,31 @@ export function seedDemo(store: Store, now = new Date()) {
     { id: "s4", projectId: "t3-pagos", title: "Integrar pasarela de pagos", status: "done" as const, lastMessage: "Listo. Cambié 12 archivos y agregué pruebas de reembolso.", updatedAt: ago(now, 40) },
   ];
   sessions.forEach((s) => store.put("agentSession", { ...s, adapter: "t3", url: "https://app.t3.codes/" }));
+  store.put("agentSession", {
+    id: "s5", adapter: "t3", projectId: "t3-blog", title: "Migrar el blog a Astro", status: "done", url: "https://app.t3.codes/",
+    lastMessage: "Listo el layout base y las rutas de posts.", updatedAt: ago(now, 600),
+  });
+
+  // Topics of the Agentes canvas (what the AI would have produced).
+  const topics = [
+    { id: "tp-auth", spaceId: work.id, name: "Autenticación y pagos", summary: "Migración a OAuth y la nueva pasarela de pagos, con pruebas de reembolso.", x: 0, y: 0 },
+    { id: "tp-calidad", spaceId: work.id, name: "Calidad del checkout", summary: "Tests intermitentes y revisión del PR de cupones.", x: 290, y: 0 },
+    { id: "tp-blog", spaceId: "personal", name: "Blog personal", summary: "Migración del blog a Astro.", x: 0, y: 0 },
+  ];
+  topics.forEach((t) => store.put("topic", { ...t, pinned: false, nameByUser: false, createdAt: ago(now, 1000) }));
+  const digests = [
+    { id: "s1", projectId: "t3-pagos", summary: "Decide cómo rotar los refresh tokens al migrar a OAuth.", keywords: ["oauth", "tokens"], area: "autenticación" },
+    { id: "s2", projectId: "t3-web", summary: "Reproduce un test intermitente del checkout.", keywords: ["tests", "checkout"], area: "checkout" },
+    { id: "s3", projectId: "t3-pagos", summary: "Revisa el PR de cupones y sus tests.", keywords: ["cupones", "pr"], area: "cupones" },
+    { id: "s4", projectId: "t3-pagos", summary: "Integró la pasarela de pagos con pruebas de reembolso.", keywords: ["pasarela", "reembolsos"], area: "pagos" },
+    { id: "s5", projectId: "t3-blog", summary: "Montó el layout base y las rutas de posts en Astro.", keywords: ["astro", "blog"], area: "sitio" },
+  ];
+  digests.forEach((d) => {
+    const sess = store.get("agentSession", d.id)!;
+    store.put("sessionDigest", { ...d, spaceId: d.projectId === "t3-blog" ? "personal" : work.id, sessionUpdatedAt: sess.updatedAt });
+  });
+  const placed: [string, string][] = [["s1", "tp-auth"], ["s4", "tp-auth"], ["s2", "tp-calidad"], ["s3", "tp-calidad"], ["s5", "tp-blog"]];
+  placed.forEach(([id, topicId]) => store.put("sessionTopic", { id, topicId, spaceId: topicId === "tp-blog" ? "personal" : work.id, manual: false }));
 
   const base = { spaceId: work.id, state: "open" as const, snoozedUntil: null, monitorId: null, verdict: null, draft: null, agentRun: null, url: null };
   const items: Item[] = [
