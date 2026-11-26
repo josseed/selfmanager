@@ -2,10 +2,11 @@
 // items ("direct" for DMs/mentions, "monitor" for watched places) and keeps cursors.
 // It only READS from connectors. Sending lives in the POST /items/:id/reply route (app.ts).
 import type { AI, Classification } from "./ai/types";
+import { addBusinessHours } from "./business-hours";
 import type { ConnectorRegistry } from "./connectors/registry";
 import { plainText } from "./connectors/slack-text";
-import type { Cursor, MessageConnector } from "./connectors/types";
-import type { Account, Item, Message, Monitor, Place, Verdict } from "./model";
+import type { Cursor, MessageConnector, SentMessage } from "./connectors/types";
+import type { Account, FollowUp, Item, Message, Monitor, Place, Verdict } from "./model";
 import type { Notices } from "./notices";
 import type { Store } from "./store";
 
@@ -14,7 +15,12 @@ import type { Store } from "./store";
 const directKey = (accountId: string) => `cursor.direct.${accountId}`;
 const monitorKey = (monitorId: string, accountId: string) => `cursor.monitor.${monitorId}.${accountId}`;
 export const monitorCursorPrefix = (monitorId: string) => `cursor.monitor.${monitorId}.`;
-export const accountCursorKeys = (accountId: string) => [directKey(accountId)];
+const sentKey = (accountId: string) => `cursor.sent.${accountId}`;
+export const accountCursorKeys = (accountId: string) => [directKey(accountId), sentKey(accountId)];
+
+export const DEFAULT_FOLLOW_UP_HOURS = 24;
+const FOLLOW_UP_CHECK_CAP = 25; // answers() calls per account and pass
+export const followUpItemId = (messageId: string) => `out-${messageId}`;
 
 function loadCursor(store: Store, key: string): Cursor {
   const raw = store.getSetting(key);
@@ -92,6 +98,10 @@ export class MessageEngine {
         error = "Conector no disponible";
       } else {
         const steps: (() => Promise<void>)[] = [() => this.direct(connector, account)];
+        if (connector.sentByMe) steps.push(() => this.outgoing(connector, account));
+        if (this.followUps(account.spaceId).some((i) => i.message!.accountId === account.id)) {
+          steps.push(() => this.checkFollowUps(connector, account));
+        }
         for (const m of store.list("monitor", account.spaceId)) {
           const places = m.placeIds
             .map((id) => store.get("place", id))
@@ -145,7 +155,8 @@ export class MessageEngine {
     const { store } = this.o;
     const key = directKey(account.id);
     const res = await connector.directToMe(account, loadCursor(store, key));
-    const msgs = this.fresh(account, res.messages);
+    // An incoming message that answers a follow-up updates that item instead of becoming a second one.
+    const msgs = this.fresh(account, res.messages).filter((m) => !this.absorbAnswer(account, m));
     const me = account.me ?? account.name;
     const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
     let sums = new Map<string, Omit<Classification, "verdict">>();
@@ -165,6 +176,139 @@ export class MessageEngine {
       if (it.asksSomething) this.o.notices?.add(it, "new", it.source, it.title);
     }
     saveCursor(store, key, res.cursor);
+  }
+
+  // ---- Wave 7: waiting on others ------------------------------------------------------------
+
+  followUpHours(spaceId: string): number {
+    const n = Number(this.o.store.getSetting(`followUpHours.${spaceId}`));
+    return Number.isInteger(n) && n >= 1 && n <= 240 ? n : DEFAULT_FOLLOW_UP_HOURS;
+  }
+
+  setFollowUpHours(spaceId: string, hours: number) {
+    this.o.store.setSetting(`followUpHours.${spaceId}`, String(hours));
+  }
+
+  /** Same DM/group or same thread as the follow-up's own message. */
+  private sameConversation(f: Item, m: Message): boolean {
+    const mine = f.message;
+    if (!mine || mine.accountId !== m.accountId) return false;
+    return f.followUp?.kind === "thread" ? mine.threadKey === m.threadKey : !!mine.placeId && mine.placeId === m.placeId;
+  }
+
+  private followUps(spaceId: string): Item[] {
+    return this.o.store.list("item", spaceId).filter((i) => i.origin === "outgoing" && !!i.followUp && !!i.message);
+  }
+
+  /** True when `m` answers a follow-up (the item is updated), or was already recorded as its answer. */
+  private absorbAnswer(account: Account, m: Message): boolean {
+    for (const it of this.followUps(account.spaceId)) {
+      const f = it.followUp!;
+      if (f.reply?.id === m.id) return true;
+      const live = it.state === "waiting" || (it.state === "open" && f.status === "vencido");
+      const after = Date.parse(f.reply?.at ?? f.sentAt);
+      if (live && this.sameConversation(it, m) && Date.parse(m.at) > after) {
+        this.markAnswered(it, m);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private markAnswered(it: Item, reply: Message) {
+    const next = this.o.store.update("item", it.id, {
+      state: "open", snoozedUntil: null, waitingSince: Number.isNaN(Date.parse(reply.at)) ? new Date().toISOString() : reply.at,
+      followUp: { ...it.followUp!, status: "respondio", reply },
+    });
+    if (next) this.o.notices?.add(next, `answered-${reply.id}`, `${it.followUp!.who} respondió`, it.title);
+  }
+
+  /** Your own messages: those that ask something become "waiting" items. The cursor only moves when the AI could look at them. */
+  private async outgoing(connector: MessageConnector, account: Account) {
+    const { store } = this.o;
+    if (!connector.sentByMe) return;
+    const key = sentKey(account.id);
+    const res = await connector.sentByMe(account, loadCursor(store, key));
+    const msgs = res.messages.filter((m) => !store.get("item", followUpItemId(m.id)));
+    if (msgs.length) {
+      const ai = await this.o.ai(account.spaceId);
+      if (!ai) return; // no AI: do not guess, try again when it is ready
+      if (!(await this.createFollowUps(connector, account, ai, msgs))) return;
+    }
+    saveCursor(store, key, res.cursor);
+  }
+
+  /** A reply sent from Self Manager: follow it when it asks something. */
+  async trackReply(account: Account, to: Item, sent: Message) {
+    const connector = this.o.registry.get(account.kind);
+    const ai = await this.o.ai(to.spaceId);
+    if (!connector || !ai || this.o.store.get("item", followUpItemId(sent.id))) return;
+    const f = to.origin === "outgoing" ? to.followUp : null;
+    const kind: SentMessage["kind"] = f?.kind ?? (to.message?.where === "DM" ? "dm" : to.message?.where === "grupo" ? "mpim" : "thread");
+    const who = f?.who ?? to.message?.author ?? "?";
+    await this.createFollowUps(connector, account, ai, [{ ...sent, kind, who }]);
+  }
+
+  /** Asks the AI which of your messages ask something and creates the waiting items. False when the AI failed. */
+  private async createFollowUps(connector: MessageConnector, account: Account, ai: AI, msgs: SentMessage[]): Promise<boolean> {
+    const { store } = this.o;
+    const byWho = new Map<string, SentMessage[]>();
+    for (const m of msgs) byWho.set(m.who, [...(byWho.get(m.who) ?? []), m]);
+    const hours = this.followUpHours(account.spaceId);
+    for (const [who, group] of byWho) {
+      let sums: Map<string, Omit<Classification, "verdict">>;
+      try {
+        // The summarizer reads "who asks <yo> something": the recipient goes in <yo>, so asksSomething means "my message asks them".
+        sums = new Map((await ai.summarize(group.map((m) => ({ ...m, author: "Yo" })), who)).map((s) => [s.messageId, s]));
+      } catch (e) {
+        this.log(`IA: ${errMsg(e)}`);
+        return false;
+      }
+      for (const sent of group) {
+        const id = followUpItemId(sent.id);
+        const s = sums.get(sent.id);
+        if (!s?.asksSomething || store.get("item", id)) continue;
+        const { kind, who: to, ...message } = sent;
+        const at = Number.isNaN(Date.parse(sent.at)) ? new Date() : new Date(sent.at);
+        const followUp: FollowUp = { kind, who: to, sentText: sent.text, sentAt: at.toISOString(), dueAt: addBusinessHours(at, hours).toISOString(), status: "esperando", reply: null };
+        const base = this.item(connector, account, message, {
+          origin: "outgoing", title: s.title || firstLine(sent.text), asksSomething: false, verdict: null, monitorId: null, state: "waiting",
+        });
+        store.put("item", { ...base, id, waitingSince: at.toISOString(), followUp });
+      }
+    }
+    return true;
+  }
+
+  /** Looks for answers to the waiting questions and flags the ones past their deadline. */
+  private async checkFollowUps(connector: MessageConnector, account: Account) {
+    const { store } = this.o;
+    const now = Date.now();
+    const mine = this.followUps(account.spaceId)
+      .filter((i) => i.message!.accountId === account.id && (i.state === "waiting" || (i.state === "open" && i.followUp!.status === "vencido")))
+      .sort((a, b) => Date.parse(a.followUp!.sentAt) - Date.parse(b.followUp!.sentAt));
+    let calls = 0;
+    let stop = false;
+    for (const it of mine) {
+      const f = it.followUp!;
+      if (connector.answers && !stop && calls < FOLLOW_UP_CHECK_CAP) {
+        calls++;
+        try {
+          const reply = await connector.answers(account, f.reply ?? it.message!);
+          if (reply) {
+            this.markAnswered(it, reply);
+            continue;
+          }
+        } catch (e) {
+          this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
+          stop = true; // do not hammer a failing or rate-limited API
+        }
+      }
+      if (it.state === "waiting" && f.status === "esperando" && now > Date.parse(f.dueAt)) {
+        const next = store.update("item", it.id, { state: "open", snoozedUntil: null, waitingSince: f.dueAt, followUp: { ...f, status: "vencido" } });
+        if (next) this.o.notices?.add(next, `overdue-${f.dueAt}`, `Sin respuesta de ${f.who}`, it.title);
+      }
+    }
   }
 
   private async monitor(connector: MessageConnector, account: Account, mon: Monitor, places: Place[]) {

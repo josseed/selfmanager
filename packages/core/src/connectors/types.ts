@@ -4,6 +4,13 @@ export interface Cursor {
   value: string | null;
 }
 
+/** A message you wrote that may be waiting for an answer, with who it is addressed to. */
+export interface SentMessage extends Message {
+  kind: "dm" | "mpim" | "thread";
+  /** "Lucas", "Javier, Ana", or the mentioned people / "#canal" in a channel. */
+  who: string;
+}
+
 /** What a connector may use. Injected so tests can pass fakes (no network, no Keychain). */
 export interface ConnectorContext {
   /** Keychain access. Key secrets by `account:<accountId>` (per account) or `connector:<kind>` (per app). */
@@ -66,5 +73,15 @@ export interface MessageConnector {
   /** Team id and url of the account's workspace (Slack). Optional; used to open links in the native app. */
   workspace?(account: Account): Promise<{ teamId: string; teamUrl: string } | null>;
   /** Send a reply you approved, in the same thread. Never called without an explicit user action. */
-  sendReply?(account: Account, inReplyTo: Message, text: string): Promise<void>;
+  sendReply?(account: Account, inReplyTo: Message, text: string): Promise<Message | void>;
+  /**
+   * Wave 7: your own messages since the cursor (null = last ~24h) in DMs, group DMs and in channel
+   * threads/messages that mention someone. Read-only. Optional.
+   */
+  sentByMe?(account: Account, since: Cursor): Promise<{ messages: SentMessage[]; cursor: Cursor }>;
+  /**
+   * Wave 7: the first message by someone other than you after `message` in the same DM or thread,
+   * or null. Read-only. Optional.
+   */
+  answers?(account: Account, message: Message): Promise<Message | null>;
 }
