@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Plus, RefreshCw } from "lucide-react";
-import { api, type AppState } from "../api";
+import { api, mapApi, type AgentMap, type AppState } from "../api";
 import { ConnectDialog } from "@/components/ConnectDialog";
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { openExternal } from "@/lib/open";
@@ -8,6 +8,7 @@ import { kindLabel, kindMark } from "../util";
 import { PageHeader } from "@/components/PageHeader";
 import { Mark } from "@/components/Tag";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/field";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
 import { T3Status } from "@/components/T3Status";
 import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
@@ -42,6 +43,8 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
         <div className="mx-auto flex max-w-[680px] flex-col gap-6 px-6 py-6">
           {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
           {space && <SpaceSection key={space.id} space={space} busy={busy} run={run} />}
+
+          {space && <AnalisisSection key={space.id} spaceId={space.id} spaceName={space.name} />}
 
           <Cuentas state={state} busy={busy} run={run} />
           <Sistema state={state} busy={busy} run={run} />
@@ -235,5 +238,78 @@ function Sistema({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
         </Row>
       )}
     </Section>
+  );
+}
+
+function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
+  const [view, setView] = useState<AgentMap["analysis"] | null>(null);
+  const [path, setPath] = useState("");
+  const [model, setModel] = useState<"sonnet" | "sol">("sonnet");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const apply = (a: AgentMap["analysis"]) => {
+    setView(a);
+    setPath(a.contextPath ?? a.suggestedContextPath ?? "");
+    setModel(a.model);
+  };
+  useEffect(() => {
+    let live = true;
+    mapApi.agentMap().then((m) => live && apply(m.analysis), (e) => live && setError(e instanceof Error ? e.message : String(e)));
+    return () => { live = false; };
+  }, [spaceId]);
+
+  const save = async (body: Parameters<typeof mapApi.analysisSettings>[0]) => {
+    setBusy(true);
+    setError(null);
+    try { apply((await mapApi.analysisSettings(body)).analysis); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+  };
+
+  const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || model !== view.model);
+  const seg = (m: "sonnet" | "sol", text: string) => (
+    <button
+      type="button" aria-pressed={model === m} onClick={() => setModel(m)}
+      className={`cursor-pointer px-2.5 py-1 text-xs ${model === m ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
+    >{text}</button>
+  );
+  return (
+    <section>
+      <div className="mb-1.5 flex items-baseline gap-2 px-1">
+        <h2 className="text-[13px] font-medium">Análisis de sesiones</h2>
+        <span className="text-xs text-muted-foreground">Revisa qué sesiones antiguas siguen haciendo falta.</span>
+      </div>
+      <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
+        {!view ? (
+          <p className="px-3 py-2.5 text-muted-foreground">{error ?? "Cargando…"}</p>
+        ) : (
+          <>
+            <Row k="Análisis">
+              <Toggle on={view.enabled} label="Analizar sesiones de más de 1 día" disabled={busy} onChange={(v) => void save({ enabled: v, contextPath: path.trim() || null, model })} />
+              <span className="text-xs">Analizar sesiones de más de 1 día</span>
+            </Row>
+            <div className="grid gap-1.5 px-3 py-2.5">
+              <label className="grid gap-1.5 text-xs font-medium">
+                Carpeta de contexto
+                <Input value={path} onChange={(e) => setPath(e.target.value)} className="font-mono text-xs" placeholder="/ruta/al/proyecto" />
+              </label>
+              <p className="text-xs text-muted-foreground">
+                El proyecto {spaceName}-analisis de T3 usará esta carpeta: verá su CLAUDE.md, AGENTS.md y skills. No se escribe nada en ella.
+              </p>
+            </div>
+            <Row k="Modelo">
+              <div role="group" aria-label="Modelo" className="flex divide-x overflow-hidden rounded-md border">
+                {seg("sonnet", "Sonnet 5.5")}
+                {seg("sol", "Sol")}
+              </div>
+            </Row>
+            <div className="flex items-center gap-3 px-3 py-2">
+              <Button size="xs" disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>Guardar</Button>
+              {view.projectName && <span className="text-xs text-muted-foreground">Proyecto de T3: <span className="font-mono">{view.projectName}</span></span>}
+            </div>
+            {(error || view.error) && <p role="alert" className="px-3 py-2 text-xs text-urgent">{error ?? view.error}</p>}
+          </>
+        )}
+      </div>
+    </section>
   );
 }

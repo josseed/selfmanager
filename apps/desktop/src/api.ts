@@ -81,8 +81,8 @@ export const api = {
 };
 
 // Wave 4: Agentes canvas (kept apart from `api` so it merges cleanly with the `open` call)
-import type { AgentMap, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
-export type { AgentMap, TopicView, SessionCard, MapProgress, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
+import type { AgentMap, AnalysisSettingsReq, DismissReq, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
+export type { AgentMap, AnalysisView, SessionAnalysisView, AnalysisSettingsReq, TopicView, SessionCard, MapProgress, TopicUpdateReq, TopicMergeReq, SessionTopicReq } from "@selfmanager/core/src/contract";
 
 export const mapApi = {
   agentMap: () => call<AgentMap>("/agents/map"),
@@ -90,4 +90,8 @@ export const mapApi = {
   updateTopic: (id: string, body: TopicUpdateReq) => post<AgentMap>(`/topics/${enc(id)}`, body),
   mergeTopics: (from: string, into: string) => post<AgentMap>("/topics/merge", { from, into } satisfies TopicMergeReq),
   moveSession: (id: string, topicId: string | null) => post<AgentMap>(`/sessions/${enc(id)}/topic`, { topicId } satisfies SessionTopicReq),
+  // Wave 5
+  analysisSettings: (body: AnalysisSettingsReq) => post<AgentMap>("/analysis/settings", body),
+  analyzeTopic: (id: string) => post<AgentMap>(`/topics/${enc(id)}/analyze`, {}),
+  dismissSession: (id: string, dismissed: boolean) => post<AgentMap>(`/sessions/${enc(id)}/dismiss`, { dismissed } satisfies DismissReq),
 };
