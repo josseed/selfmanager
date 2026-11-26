@@ -261,6 +261,14 @@ describe("topes", () => {
     expect(loadQueue(store, "s1")).toEqual([]);
   });
 
+  test("manual con includeOld analiza también sesiones sin tema de más de 30 días", async () => {
+    putSession("viejo", "pa", 40 * 24);
+    await expect(engine.analyzeTopic("s1", null)).rejects.toThrow("Todas las sesiones");
+    expect(adapter.starts.length).toBe(0);
+    await engine.analyzeTopic("s1", null, true);
+    expect(adapter.starts.length).toBe(1);
+  });
+
   test("manual sin sesiones nuevas avisa en vez de no hacer nada", async () => {
     topicWith("tvacio", []);
     await expect(engine.analyzeTopic("s1", "tvacio")).rejects.toThrow("No hay nada nuevo que analizar");

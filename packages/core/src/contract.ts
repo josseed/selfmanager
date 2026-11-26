@@ -326,8 +326,11 @@ export interface OpenReq { url: string }
  */
 export interface AnalysisSettingsReq { enabled?: boolean; contextPath?: string | null; model?: { provider: string; model: string } }
 
-/** POST /topics/:id/analyze — analyze that topic's stale sessions now (id "unsorted" = Sin tema). Returns AgentMap. */
-export type AnalyzeTopicReq = Record<string, never>;
+/**
+ * POST /topics/:id/analyze — analyze that topic's stale sessions now (id "unsorted" = Sin tema).
+ * `includeOld` also takes sessions older than 30 days that are in no topic. Returns AgentMap.
+ */
+export interface AnalyzeTopicReq { includeOld?: boolean }
 
 /** POST /sessions/:id/dismiss — "Descartar" (true) or undo (false). Returns AgentMap. */
 export interface DismissReq { dismissed: boolean }

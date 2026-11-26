@@ -15,7 +15,7 @@ type Modal = null | "rename" | "merge" | "area" | { move: SessionCard };
 
 const optionCls = "flex w-full cursor-pointer items-center justify-between rounded-md border px-2.5 py-1.5 text-left text-[13px] hover:bg-accent";
 
-export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAnalyze, onRename, onPin, onMerge, onDismiss, onMove, onMoveArea }: {
+export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAnalyze, onRename, onPin, onMerge, onDismiss, onMove, onMoveArea, includeOld }: {
   topic: TopicView;
   /** Area of the topic (null = Otros / Sin tema). */
   area: AreaView | null;
@@ -26,6 +26,8 @@ export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAn
   onBack: () => void;
   /** Rejects with the core's message (e.g. nothing new to analyze). */
   onAnalyze: () => Promise<void>;
+  /** "Todas las sesiones" is on: the analysis also takes sessions older than 30 days. */
+  includeOld?: boolean;
   onRename: (name: string) => void;
   onPin: (pinned: boolean) => void;
   onMerge: (into: string) => void;
@@ -89,11 +91,12 @@ export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAn
             title={
               analyzing ? "Ya hay un análisis en curso para este tema."
                 : queued ? "Ya hay 2 análisis corriendo en este espacio: este empieza cuando termine uno."
-                : "Analiza ahora las sesiones de más de 1 día de este tema."
+                : includeOld ? "Analiza ahora las sesiones de más de 1 día de este tema, incluidas las de más de 30 días."
+                : "Analiza ahora las sesiones de más de 1 día de este tema (últimos 30 días). Muestra «Todas las sesiones» para incluir las más antiguas."
             }
           >
             {(analyzing || starting) && <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />}
-            {starting ? "Iniciando…" : analyzing ? "Analizando…" : queued ? "En cola" : "Analizar ahora"}
+            {starting ? "Iniciando…" : analyzing ? "Analizando…" : queued ? "En cola" : includeOld ? "Analizar todas" : "Analizar ahora"}
           </Button>
           {!unsorted && (
             <>

@@ -461,7 +461,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const space = activeSpaceId();
       const unsorted = seg[1] === "unsorted";
       if (!unsorted && !topics.topicOf(space, seg[1])) throw notFound();
-      await analysisCall(() => analysis.analyzeTopic(space, unsorted ? null : seg[1]));
+      const b = (await readBody()) as { includeOld?: unknown };
+      if (b.includeOld !== undefined && typeof b.includeOld !== "boolean") throw bad("invalid includeOld");
+      await analysisCall(() => analysis.analyzeTopic(space, unsorted ? null : seg[1], b.includeOld === true));
       return json(topics.map(space));
     }
 

@@ -13,7 +13,7 @@ import type { AI } from "../ai/types";
 import type { AgentMap, AreaUpdateReq, AreaView, MapProgress, SessionCard, TopicUpdateReq, TopicView } from "../contract";
 import type { AgentProject, AgentSession, Area, AnalysisRun, SessionAnalysis, SessionDigest, Topic } from "../model";
 import type { Store } from "../store";
-import { analysisProjectIds, buildAnalysisView, loadQueue, type AnalysisEngine } from "./analysis";
+import { analysisProjectIds, buildAnalysisView, loadQueue, parseEntry, type AnalysisEngine } from "./analysis";
 import type { AgentAdapter } from "./types";
 
 export const NO_AI_MESSAGE = "Elige una IA en Ajustes para ordenar las sesiones";
@@ -528,7 +528,7 @@ export class TopicEngine {
       if (tid && topicIds.has(tid)) by.set(tid, [...(by.get(tid) ?? []), card(s)]);
       else unsorted.push(card(s));
     }
-    const queued = new Set(loadQueue(store, spaceId));
+    const queued = new Set(loadQueue(store, spaceId).map((k) => parseEntry(k).topicId ?? ""));
     const nowMs = this.now();
     const areaRows = store.list("area", spaceId);
     const areaIds = new Set(areaRows.map((a) => a.id));

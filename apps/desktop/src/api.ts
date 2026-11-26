@@ -93,7 +93,7 @@ export const mapApi = {
   moveSession: (id: string, topicId: string | null) => post<AgentMap>(`/sessions/${enc(id)}/topic`, { topicId } satisfies SessionTopicReq),
   // Wave 5
   analysisSettings: (body: AnalysisSettingsReq) => post<AgentMap>("/analysis/settings", body),
-  analyzeTopic: (id: string) => post<AgentMap>(`/topics/${enc(id)}/analyze`, {}),
+  analyzeTopic: (id: string, includeOld = false) => post<AgentMap>(`/topics/${enc(id)}/analyze`, { includeOld }),
   dismissSession: (id: string, dismissed: boolean) => post<AgentMap>(`/sessions/${enc(id)}/dismiss`, { dismissed } satisfies DismissReq),
   // Wave 6
   updateArea: (id: string, body: AreaUpdateReq) => post<AgentMap>(`/areas/${enc(id)}`, body),

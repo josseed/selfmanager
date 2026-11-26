@@ -64,6 +64,13 @@ export function loadQueue(store: Store, spaceId: string): string[] {
   }
 }
 const saveQueue = (store: Store, spaceId: string, q: string[]) => store.setSetting(queueKey(spaceId), JSON.stringify(q));
+/** Queue entries: topic id ("" = Sin tema), with a "+old" suffix when older sessions were asked for. */
+const queueEntry = (topicId: string | null, includeOld: boolean) => (topicId ?? "") + (includeOld ? "+old" : "");
+export function parseEntry(k: string): { topicId: string | null; includeOld: boolean } {
+  const includeOld = k.endsWith("+old");
+  const id = includeOld ? k.slice(0, -4) : k;
+  return { topicId: id === "" ? null : id, includeOld };
+}
 
 export const defaultSettings = (): AnalysisSettings => ({ enabled: false, contextPath: null, model: { ...DEFAULT_MODEL }, t3ProjectId: null });
 
@@ -402,7 +409,8 @@ export class AnalysisEngine {
   }
 
   /** Stale sessions to analyze, grouped by topic id (null = Sin tema). Newest first inside each group. */
-  eligible(spaceId: string): Map<string | null, AgentSession[]> {
+  /** Stale sessions to analyze, by topic. `includeOld` (manual only) also takes unsorted sessions older than the window. */
+  eligible(spaceId: string, includeOld = false): Map<string | null, AgentSession[]> {
     const { store } = this;
     const ids = new Set(this.projectsOf(spaceId).map((p) => p.id));
     const topics = new Set(store.list("topic", spaceId).map((t) => t.id));
@@ -417,7 +425,7 @@ export class AnalysisEngine {
       if (store.get("sessionAnalysis", s.id)?.sessionUpdatedAt === s.updatedAt) continue;
       const tid = sts.get(s.id)?.topicId;
       const topic = tid && topics.has(tid) ? tid : null;
-      if (topic === null && at < now - this.windowMs) continue; // outside the window and in no topic
+      if (topic === null && !includeOld && at < now - this.windowMs) continue; // outside the window and in no topic
       out.set(topic, [...(out.get(topic) ?? []), s]);
     }
     return out;
@@ -467,7 +475,7 @@ export class AnalysisEngine {
    * space already runs MAX_RUNNING analyses the topic is queued and starts when a slot frees up.
    * Throws AnalysisError (409) with a message for the user when nothing can be done.
    */
-  analyzeTopic(spaceId: string, topicId: string | null): Promise<void> {
+  analyzeTopic(spaceId: string, topicId: string | null, includeOld = false): Promise<void> {
     return this.serial(async () => {
       const s = this.ready(spaceId);
       if (!s) throw new AnalysisError(409, "Activa el análisis en Ajustes primero");
@@ -476,13 +484,16 @@ export class AnalysisEngine {
       if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) {
         throw new AnalysisError(409, "Ya hay un análisis en curso para este tema");
       }
-      const sessions = this.eligible(spaceId).get(topicId);
+      const sessions = this.eligible(spaceId, includeOld).get(topicId);
       if (!sessions?.length) {
-        throw new AnalysisError(409, "No hay nada nuevo que analizar: las sesiones de más de 1 día ya están analizadas y no cambiaron");
+        throw new AnalysisError(409, includeOld
+          ? "No hay nada nuevo que analizar: todas las sesiones de más de 1 día ya están analizadas y no cambiaron"
+          : "No hay nada nuevo que analizar en los últimos 30 días. Muestra \"Todas las sesiones\" para analizar también las más antiguas");
       }
       if (this.runningCount(spaceId) >= MAX_RUNNING) {
         const q = loadQueue(this.store, spaceId);
-        if (!q.includes(topicId ?? "")) saveQueue(this.store, spaceId, [...q, topicId ?? ""]);
+        const key = queueEntry(topicId, includeOld);
+        if (!q.some((k) => parseEntry(k).topicId === topicId)) saveQueue(this.store, spaceId, [...q, key]);
         return;
       }
       try {
@@ -620,10 +631,11 @@ export class AnalysisEngine {
       if (!q.length) return;
       const s = this.ready(spaceId);
       if (!s) { saveQueue(this.store, spaceId, []); return; }
-      const eligible = this.eligible(spaceId);
+      const recent = this.eligible(spaceId);
+      let all: Map<string | null, AgentSession[]> | null = null;
       while (q.length && this.runningCount(spaceId) < MAX_RUNNING) {
-        const key = q[0]!;
-        const topicId = key === "" ? null : key;
+        const { topicId, includeOld } = parseEntry(q[0]!);
+        const eligible = includeOld ? (all ??= this.eligible(spaceId, true)) : recent;
         q = q.slice(1);
         saveQueue(this.store, spaceId, q);
         if (topicId && !this.store.get("topic", topicId)) continue;
