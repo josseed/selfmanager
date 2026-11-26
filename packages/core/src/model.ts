@@ -126,3 +126,53 @@ export interface AgentSession {
   updatedAt: string;
   url: string;
 }
+
+// ---- Wave 4: agent sessions grouped by topic ----------------------------------------------
+
+/** What the AI knows about a T3 project, written from its README/CLAUDE.md/AGENTS.md/manifest/PLAN. */
+export interface ProjectBrief {
+  id: Id; // = projectId
+  spaceId: Id;
+  /** Hash of the files it was written from; rewritten when it changes. */
+  hash: string;
+  text: string;
+  updatedAt: string;
+}
+
+/** One-line reading of a session (fast model). Recomputed when the session's updatedAt changes. */
+export interface SessionDigest {
+  id: Id; // = sessionId
+  spaceId: Id;
+  projectId: Id;
+  /** The session's updatedAt this digest was made from. */
+  sessionUpdatedAt: string;
+  summary: string;
+  keywords: string[];
+  /** Part of the project it touches ("conector Slack", "UI de Ahora"…). */
+  area: string;
+}
+
+/** A group of sessions on the Agentes canvas. */
+export interface Topic {
+  id: Id;
+  spaceId: Id;
+  name: string;
+  /** What is being done in this topic (1–2 lines), written by the AI. */
+  summary: string;
+  /** Pinned topics are never renamed, merged or emptied by the AI. */
+  pinned: boolean;
+  /** The user renamed it: the AI keeps the name. */
+  nameByUser: boolean;
+  /** Island position on the canvas (world coordinates). */
+  x: number;
+  y: number;
+  createdAt: string;
+}
+
+/** Which topic a session belongs to. `manual` = moved by the user; the AI never moves it again. */
+export interface SessionTopic {
+  id: Id; // = sessionId
+  spaceId: Id;
+  topicId: Id;
+  manual: boolean;
+}

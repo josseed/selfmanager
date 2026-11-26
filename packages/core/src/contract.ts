@@ -194,3 +194,77 @@ export interface ThreadRes {
   /** id of the item's own message inside `messages` (to highlight it). */
   focusId: string;
 }
+
+// ---- Wave 4: Agentes canvas ------------------------------------------------------------------
+
+/**
+ * GET /agents/map — the canvas of the active space: its topics with their sessions, the
+ * sessions without topic ("Sin tema": older than 30 days or not read yet) and the progress of
+ * the background ordering. Only sessions of projects assigned to the active space.
+ */
+export interface AgentMap {
+  topics: TopicView[];
+  /** Sessions with no topic, newest first. */
+  unsorted: SessionCard[];
+  progress: MapProgress;
+}
+
+export interface TopicView {
+  id: string;
+  name: string;
+  summary: string;
+  pinned: boolean;
+  x: number;
+  y: number;
+  /** Newest first. */
+  sessions: SessionCard[];
+  /** Count per status, for the island header. */
+  counts: Partial<Record<AgentSession["status"], number>>;
+}
+
+export interface SessionCard {
+  id: string;
+  title: string;
+  status: AgentSession["status"];
+  /** AI one-liner; falls back to the session's lastMessage until it is read. */
+  summary: string;
+  projectId: string;
+  projectName: string;
+  updatedAt: string;
+  url: string;
+  /** The user put it in this topic by hand. */
+  manual: boolean;
+}
+
+export interface MapProgress {
+  /** "idle" | "briefing" (reading projects) | "reading" (digests) | "grouping" (topics). */
+  phase: "idle" | "briefing" | "reading" | "grouping";
+  done: number;
+  total: number;
+  /** Last error of the ordering (e.g. no AI chosen), null when fine. */
+  error: string | null;
+  /** ISO of the last finished ordering, null if never. */
+  lastRunAt: string | null;
+}
+
+/** POST /agents/map/reorder — regroup everything now (keeps pinned topics, user names and manual moves). Returns AgentMap. */
+export type ReorderReq = Record<string, never>;
+
+/** POST /topics/:id — rename (sets nameByUser), pin/unpin, or move the island. Returns AgentMap. */
+export interface TopicUpdateReq { name?: string; pinned?: boolean; x?: number; y?: number }
+
+/** POST /topics/merge — move every session of `from` into `into` and delete `from`. Returns AgentMap. */
+export interface TopicMergeReq { from: string; into: string }
+
+/** POST /sessions/:id/topic — move a session by hand (manual = true); topicId null = "Sin tema". Returns AgentMap. */
+export interface SessionTopicReq { topicId: string | null }
+
+// ---- Wave 4: open links in their native app ---------------------------------------------------
+
+/**
+ * POST /open — open a link the UI shows (T3 session, Slack message, original email…).
+ * The core validates it (https only, known hosts) and opens it in the native app when
+ * installed: app.t3.codes → T3 Code, *.slack.com permalinks → Slack (slack:// deep link).
+ * Anything else opens in the default browser. Returns { ok: true }.
+ */
+export interface OpenReq { url: string }
