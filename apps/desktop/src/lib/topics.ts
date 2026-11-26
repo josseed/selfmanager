@@ -1,4 +1,4 @@
-import type { SessionCard, TopicView } from "@/api";
+import type { AgentMap, SessionCard, TopicView } from "@/api";
 
 export type SectionKey = "atencion" | "innecesarias" | "encurso" | "terminadas" | "descartadas";
 
@@ -61,3 +61,32 @@ export function newestUpdate(cards: SessionCard[]): string | null {
 }
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+export const RECENT_DAYS = 30;
+
+/**
+ * The map without sessions older than `days` (by updatedAt). Counts and flags are recomputed,
+ * topics left empty disappear (pinned ones stay) and areas keep only the remaining topics.
+ */
+export function recentOnly(map: AgentMap, now: number, days = RECENT_DAYS): AgentMap {
+  const since = now - days * 86_400_000;
+  const keep = (cards: SessionCard[]) => cards.filter((c) => {
+    const t = Date.parse(c.updatedAt);
+    return Number.isNaN(t) || t >= since;
+  });
+  const live = (cards: SessionCard[], v: "olvidada" | "innecesaria") =>
+    cards.filter((c) => c.analysis?.verdict === v && !c.analysis.dismissed).length;
+  const topics = map.topics
+    .map((t) => {
+      const sessions = keep(t.sessions);
+      return { ...t, sessions, counts: countsOf(sessions), flags: { olvidadas: live(sessions, "olvidada"), innecesarias: live(sessions, "innecesaria") } };
+    })
+    .filter((t) => t.sessions.length > 0 || t.pinned);
+  const ids = new Set(topics.map((t) => t.id));
+  return {
+    ...map,
+    topics,
+    areas: map.areas.map((a) => ({ ...a, topicIds: a.topicIds.filter((id) => ids.has(id)) })),
+    unsorted: keep(map.unsorted),
+  };
+}

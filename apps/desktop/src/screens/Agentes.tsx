@@ -7,7 +7,7 @@ import { BubbleMap } from "@/components/agents/BubbleMap";
 import { AreaPanel } from "@/components/agents/AreaPanel";
 import { AreaDialog } from "@/components/agents/AreaDialog";
 import { TopicDetail, UNSORTED_ID } from "@/components/agents/TopicDetail";
-import { countsOf, plural } from "@/lib/topics";
+import { countsOf, plural, recentOnly } from "@/lib/topics";
 import { groupByArea } from "@/lib/areas";
 
 const POLL_BUSY_MS = 3000;
@@ -28,6 +28,11 @@ function loadView(): View {
   try { return localStorage.getItem(VIEW_KEY) === "bubbles" ? "bubbles" : "areas"; } catch { return "areas"; }
 }
 
+const RECENT_KEY = "selfmanager.agentes.recent";
+function loadRecent(): boolean {
+  try { return localStorage.getItem(RECENT_KEY) !== "0"; } catch { return true; }
+}
+
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 /** "Sin tema" shown as a pseudo topic so tiles and detail share one component. */
@@ -45,7 +50,14 @@ function unsortedTopic(map: AgentMap): TopicView {
 
 export function Agentes({ state }: { state: AppState }) {
   const spaceId = state.activeSpaceId;
-  const [map, setMap] = useState<AgentMap | null>(null);
+  const [fullMap, setMap] = useState<AgentMap | null>(null);
+  // "Solo últimos 30 días": hides sessions with no movement for more than 30 days (per viewer).
+  const [recent, setRecentState] = useState<boolean>(loadRecent);
+  const setRecent = (v: boolean) => {
+    setRecentState(v);
+    try { localStorage.setItem(RECENT_KEY, v ? "1" : "0"); } catch { /* storage unavailable */ }
+  };
+  const map = useMemo(() => (fullMap && recent ? recentOnly(fullMap, Date.now()) : fullMap), [fullMap, recent]);
   const [error, setError] = useState<string | null>(null);
   const [openTopicId, setOpenTopicId] = useState<string | null>(null);
   const [editAreaId, setEditAreaId] = useState<string | null>(null);
@@ -138,6 +150,15 @@ export function Agentes({ state }: { state: AppState }) {
           </span>
         )}
         {shownError && <span className="max-w-[320px] truncate text-[11px] text-urgent" title={shownError}>{shownError}</span>}
+        {!noProjects && (
+          <button
+            type="button" role="switch" aria-checked={recent} onClick={() => setRecent(!recent)}
+            title={recent ? "Mostrando solo sesiones con movimiento en los últimos 30 días. Clic para ver todas." : "Mostrando todas las sesiones. Clic para ocultar las de más de 30 días."}
+            className={`cursor-pointer rounded-md border px-2 py-[3px] text-[11px] ${recent ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}
+          >
+            {recent ? "Últimos 30 días" : "Todas las sesiones"}
+          </button>
+        )}
         {!noProjects && (
           <div role="radiogroup" aria-label="Vista" className="flex overflow-hidden rounded-md border text-[11px]">
             {([["areas", "Áreas"], ["bubbles", "Burbujas"]] as const).map(([v, text]) => (
