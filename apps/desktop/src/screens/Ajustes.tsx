@@ -10,6 +10,7 @@ import { Mark } from "@/components/Tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
+import { chooseProvider, modelsOf, sameModel, type ModelChoice } from "@/lib/analysisModel";
 import { T3Status } from "@/components/T3Status";
 import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
 
@@ -244,7 +245,7 @@ function Sistema({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
 function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
   const [view, setView] = useState<AgentMap["analysis"] | null>(null);
   const [path, setPath] = useState("");
-  const [model, setModel] = useState<"sonnet" | "sol">("sonnet");
+  const [model, setModel] = useState<ModelChoice>({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -265,13 +266,9 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
     try { apply((await mapApi.analysisSettings(body)).analysis); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
 
-  const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || model !== view.model);
-  const seg = (m: "sonnet" | "sol", text: string) => (
-    <button
-      type="button" aria-pressed={model === m} onClick={() => setModel(m)}
-      className={`cursor-pointer px-2.5 py-1 text-xs ${model === m ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`}
-    >{text}</button>
-  );
+  const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || !sameModel(model, view.model));
+  const providers = view?.providers ?? [];
+  const pill = (on: boolean) => `cursor-pointer px-2.5 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`;
   return (
     <section>
       <div className="mb-1.5 flex items-baseline gap-2 px-1">
@@ -293,13 +290,25 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
                 <Input value={path} onChange={(e) => setPath(e.target.value)} className="font-mono text-xs" placeholder="/ruta/al/proyecto" />
               </label>
               <p className="text-xs text-muted-foreground">
-                El proyecto {spaceName}-analisis de T3 usará esta carpeta: verá su CLAUDE.md, AGENTS.md y skills. No se escribe nada en ella.
+                El proyecto {spaceName}-analisis de T3 trabaja en una carpeta propia de Self Manager que enlaza el CLAUDE.md, AGENTS.md y skills de esta carpeta. No se escribe nada en ella.
               </p>
             </div>
+            <Row k="Proveedor">
+              <div role="group" aria-label="Proveedor" className="flex flex-wrap divide-x overflow-hidden rounded-md border">
+                {providers.map((p) => (
+                  <button key={p.id} type="button" aria-pressed={model.provider === p.id} onClick={() => setModel(chooseProvider(providers, model, p.id))} className={pill(model.provider === p.id)}>
+                    {p.name}
+                  </button>
+                ))}
+              </div>
+            </Row>
             <Row k="Modelo">
-              <div role="group" aria-label="Modelo" className="flex divide-x overflow-hidden rounded-md border">
-                {seg("sonnet", "Sonnet 5.5")}
-                {seg("sol", "Sol")}
+              <div role="group" aria-label="Modelo" className="flex flex-wrap gap-1.5">
+                {modelsOf(providers, model.provider).map((m) => (
+                  <button key={m} type="button" aria-pressed={model.model === m} onClick={() => setModel({ provider: model.provider, model: m })} className={`rounded-md border font-mono ${pill(model.model === m)}`}>
+                    {m}
+                  </button>
+                ))}
               </div>
             </Row>
             <div className="flex items-center gap-3 px-3 py-2">

@@ -17,6 +17,13 @@ export interface AgentModel {
   model: string;
 }
 
+/** A T3 provider instance and the models seen for it. */
+export interface ProviderModels {
+  id: string;
+  name: string;
+  models: string[];
+}
+
 export interface AgentAdapter {
   kind: string;
   displayName: string;
@@ -29,6 +36,8 @@ export interface AgentAdapter {
   readThread?(sessionId: string, limit: number): Promise<{ role: string; text: string }[]>;
   /** Adds a project on a folder and returns its id. Reuses one with the same title and folder. */
   addProject?(path: string, title: string): Promise<string>;
+  /** Read-only: provider instances and models T3 knows, most used first. Best effort, never throws. */
+  listModels?(): Promise<ProviderModels[]>;
   /** Read-only: pull request URLs T3 knows for a thread. Best effort. */
   pullRequests?(sessionId: string): Promise<string[]>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;

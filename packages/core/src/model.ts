@@ -223,9 +223,10 @@ export interface AnalysisRun {
 /** Per-space analysis settings (stored as a setting, not a doc). */
 export interface AnalysisSettings {
   enabled: boolean;
-  /** Folder the analysis T3 project points to (the space's context: CLAUDE.md, AGENTS.md, skills). */
+  /** The space's context folder (CLAUDE.md, AGENTS.md, skills). The T3 project lives in an own folder that links to it. */
   contextPath: string | null;
-  model: "sonnet" | "sol";
+  /** T3 provider instance and model the analysis threads use. */
+  model: { provider: string; model: string };
   /** T3 project id of "<espacio>-analisis", once created. Excluded from topics. */
   t3ProjectId: string | null;
 }
