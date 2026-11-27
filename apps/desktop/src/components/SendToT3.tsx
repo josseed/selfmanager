@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
+import { Kbd } from "@/components/ui/kbd";
 
 const LAST_KEY = "sm.lastAgentProject";
 const lastUsed = () => { try { return localStorage.getItem(LAST_KEY); } catch { return null; } };
@@ -59,6 +60,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
     try { setInstruction((await api.agentPrompt(item.id)).prompt); } catch { setError("No se pudo generar con IA."); } finally { setGenerating(false); }
   };
 
+  const canSend = !busy && !!projectId && finalPrompt !== "";
   const send = async () => {
     setBusy(true);
     setError(null);
@@ -76,7 +78,9 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-[640px]">
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 p-0 sm:max-w-[640px]" onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (canSend) void send(); }
+      }}>
         <DialogHeader className="px-6 pt-6 pb-3">
           <DialogTitle>Enviar a T3</DialogTitle>
           <DialogDescription>Se abre una sesión nueva en el proyecto que elijas. Revisa el texto antes de enviar.</DialogDescription>
@@ -128,7 +132,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
           <p className="text-[11px] text-muted-foreground">Se enviarán ~{finalPrompt.length.toLocaleString("es")} caracteres</p>
           <DialogFooter>
             <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-            <Button disabled={busy || !projectId || finalPrompt === ""} onClick={send}>Enviar a T3</Button>
+            <Button disabled={!canSend} onClick={send}>Enviar a T3<Kbd className="ml-1">⌘↵</Kbd></Button>
           </DialogFooter>
         </div>
       </DialogContent>
