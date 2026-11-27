@@ -40,7 +40,11 @@ const ai: AI = {
   digest: async () => [],
   cluster: async () => ({ topics: [] }),
   areas: async () => ({ areas: [] }),
-  analyze: async () => [],
+  analyze: async (_p, _c, inputs) => inputs.map((c) => {
+    const m = c.messages[c.messages.length - 1];
+    const status = m.text.includes("fyi") ? "info" : m.text.includes("resuelto") ? "resuelto" : c.monitor || m.text.includes("?") ? "te_toca" : "info";
+    return { id: c.id, status, title: m.text, why: "w", who: m.author, asksSomething: !c.monitor && m.text.includes("?") };
+  }),
 };
 const host: AiHost = {
   providers: async () => [{ provider: "claude", displayName: "Claude Code", installed: true, version: "1", accounts: [{ account: "/h/.claude", label: "x", loggedIn: true }] }],
@@ -75,6 +79,11 @@ const call = async (method: string, path: string, body?: unknown) => {
 };
 const state = async () => (await call("GET", "/state")).body as AppState;
 const mkSpace = async (name: string) => (await call("POST", "/spaces", { name, letter: name[0], color: "#123456" })).body as AppState;
+/** One pass of the sync plus the conversation worker (quiet time is 0 here). */
+const tick = async () => {
+  await app.sync.tick();
+  await app.conversations.drain();
+};
 const setup = async (notify: boolean) => {
   const acc = (await call("POST", "/accounts", { kind: "fake", fields: { token: "t" } })).body.accounts.at(-1) as Account;
   const place = ((await call("GET", `/accounts/${acc.id}/places`)).body as Place[])[0];
@@ -87,7 +96,7 @@ beforeEach(() => {
   conn = new Conn();
   t3 = new T3();
   store.setSetting("ai.default", JSON.stringify({ provider: "claude", account: "/h/.claude" }));
-  app = createApp({ store, token: "tok", adapter: t3, connectors: [conn], ai: host });
+  app = createApp({ store, token: "tok", adapter: t3, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
 });
 
 describe("notices", () => {
@@ -95,14 +104,14 @@ describe("notices", () => {
     await mkSpace("A");
     const acc = await setup(false);
     conn.direct = [msg(acc.id, "m1", "¿puedes revisar?"), msg(acc.id, "m2", "gracias")];
-    await app.sync.tick();
-    await app.sync.tick();
+    await tick();
+    await tick();
     const s = await state();
     expect(s.notices).toHaveLength(1);
     expect(s.notices[0].body).toBe("¿puedes revisar?");
     expect(s.badge).toBe(1);
     await call("POST", "/notices/ack", { ids: [s.notices[0].id] });
-    await app.sync.tick();
+    await tick();
     expect((await state()).notices).toEqual([]);
     expect((await call("POST", "/notices/ack", { ids: "x" })).status).toBe(400);
   });
@@ -111,7 +120,7 @@ describe("notices", () => {
     await mkSpace("A");
     const acc = await setup(true);
     conn.placed = [msg(acc.id, "w", "falla el deploy"), msg(acc.id, "i", "fyi nuevo release"), msg(acc.id, "r", "resuelto ya")];
-    await app.sync.tick();
+    await tick();
     const s = await state();
     expect(s.notices.map((n) => n.body)).toEqual(["falla el deploy"]);
     expect(s.badge).toBe(1);
@@ -121,7 +130,7 @@ describe("notices", () => {
     await mkSpace("A");
     const acc = await setup(false);
     conn.placed = [msg(acc.id, "w", "falla el deploy")];
-    await app.sync.tick();
+    await tick();
     const s = await state();
     expect(s.notices).toEqual([]);
     expect(s.badge).toBe(1);
@@ -132,7 +141,7 @@ describe("notices", () => {
     const acc = await setup(true);
     await mkSpace("B");
     conn.direct = [msg(acc.id, "m1", "¿me ayudas?")];
-    await app.sync.tick();
+    await tick();
     const inB = await state();
     expect(inB.notices).toEqual([]);
     expect(inB.badge).toBe(0);
@@ -175,12 +184,12 @@ describe("notices", () => {
     await mkSpace("A");
     const acc = await setup(false);
     conn.direct = [msg(acc.id, "m1", `¿${"x".repeat(300)}?`)];
-    await app.sync.tick();
+    await tick();
     expect((await state()).notices[0].body.length).toBeLessThanOrEqual(140);
     expect((await call("POST", "/settings", { notifications: false })).body.settings.notifications).toBe(false);
     expect((await state()).notices).toEqual([]);
     conn.direct = [msg(acc.id, "m2", "¿otra?")];
-    await app.sync.tick();
+    await tick();
     await call("POST", "/settings", { notifications: true });
     expect((await state()).notices).toEqual([]); // nothing was recorded while off
   });

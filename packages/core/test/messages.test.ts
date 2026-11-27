@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAdapter } from "../src/agents/types";
-import type { AI, AiHost, Classification } from "../src/ai/types";
+import type { AI, AiHost, Classification, ConversationInput, ConversationVerdict } from "../src/ai/types";
 import { createApp } from "../src/app";
 import type { Cursor, MessageConnector } from "../src/connectors/types";
 import type { AiProviderView, AppState } from "../src/contract";
@@ -83,12 +83,23 @@ class FakeConnector implements MessageConnector {
 }
 
 class FakeAI implements AI {
-  async analyze(): Promise<never[]> {
-    return [];
+  /** Wave 8: one verdict per conversation, by the same keyword rules the per-message classifier used. */
+  async analyze(_p: string, _c: unknown, inputs: ConversationInput[]): Promise<ConversationVerdict[]> {
+    this.calls.analyze++;
+    if (this.fail) throw new Error(this.fail);
+    return inputs.map((c) => {
+      const last = [...c.messages].reverse().find((m) => !m.mine) ?? c.messages[c.messages.length - 1];
+      return {
+        id: c.id,
+        status: last.text.includes("resuelto") ? "resuelto" : last.text.includes("fyi") ? "info" : "te_toca",
+        title: `${c.monitor ? this.tag : "Resumen"}: ${last.text}`,
+        why: "porque sí", who: last.author, asksSomething: true,
+      };
+    });
   }
   ok = true;
   fail: string | null = null;
-  calls = { classify: 0, summarize: 0, draft: 0, prompt: 0 };
+  calls = { classify: 0, summarize: 0, draft: 0, prompt: 0, analyze: 0 };
   constructor(readonly tag = "ia") {}
   async ready() { return this.ok; }
   async classify(_m: unknown, messages: Message[]): Promise<Classification[]> {
@@ -154,6 +165,12 @@ const call = async (method: string, path: string, body?: unknown) => {
   }));
   return { status: res.status, body: (await res.json()) as any };
 };
+/** One scheduled pass plus the conversation worker (quiet time is 0 in these tests). */
+const tick = async () => {
+  await app.sync.tick();
+  await app.conversations.drain();
+};
+const cid = (accountId: string, m: string) => `conv-${accountId}:t-${m}`;
 const getState = async () => (await call("GET", "/state")).body as AppState;
 const mkSpace = async (name: string) => (await call("POST", "/spaces", { name, letter: name[0], color: "#123456" })).body as AppState;
 const connect = async (token = "t1") => {
@@ -177,7 +194,7 @@ beforeEach(() => {
   host = new FakeHost();
   ai = host.get(WORK);
   store.setSetting("ai.default", JSON.stringify(choice("claude", WORK)));
-  app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host });
+  app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
 });
 
 describe("accounts", () => {
@@ -265,7 +282,7 @@ describe("monitors", () => {
 });
 
 describe("message engine", () => {
-  test("a cycle creates direct and monitor items with verdicts; the second dedupes; cursors persist", async () => {
+  test("a cycle creates one conversation item per conversation with verdicts; the second dedupes; cursors persist", async () => {
     await mkSpace("A");
     const { acc, place, monitor } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola, ¿puedes revisar?")];
@@ -274,45 +291,52 @@ describe("message engine", () => {
       msg(acc.id, "m3", "fyi nuevo release", place.id),
       msg(acc.id, "m4", "ya resuelto", place.id),
     ];
-    await app.sync.tick();
+    await tick();
     const items = Object.fromEntries(store.list("item").map((i) => [i.id, i]));
-    const id = (m: string) => `msg-${acc.id}-${m}`;
+    const id = (m: string) => cid(acc.id, m);
     expect(Object.keys(items).sort()).toEqual(["m1", "m2", "m3", "m4"].map(id));
     expect(items[id("m1")]).toMatchObject({ origin: "direct", title: "Resumen: hola, ¿puedes revisar?", asksSomething: true, state: "open", verdict: null });
     expect(items[id("m2")]).toMatchObject({ origin: "monitor", verdict: "work", monitorId: monitor.id, state: "open", source: "Fake · #infra" });
     expect(items[id("m3")]).toMatchObject({ verdict: "info", state: "done" });
     expect(items[id("m4")]).toMatchObject({ verdict: "resolved", state: "done" });
     expect(items[id("m2")].message?.id).toBe("m2");
+    expect(items[id("m2")].conversation).toMatchObject({ status: "te_toca", lastMessageId: "m2", messages: 1 });
 
     const s = await getState();
     expect(s.queue.map((q) => q.item.id).sort()).toEqual([id("m1"), id("m2")]);
     expect(s.monitors[0].counts).toEqual({ work: 1, doubt: 0 });
+    // What the AI closed by itself stays visible in the monitor's list and in "Se ordenó solo hoy".
+    expect(s.monitors[0].messages.map((i) => i.id).sort()).toEqual(["m2", "m3", "m4"].map(id));
+    expect(s.triage.autoClosedToday.map((i) => i.id).sort()).toEqual([id("m3"), id("m4")]);
 
     // Second cycle: same messages again (a flaky connector) → no duplicates, cursors were sent.
     conn.cursorsSeen = [];
-    await app.sync.tick();
+    await tick();
     expect(store.list("item")).toHaveLength(4);
     expect(conn.cursorsSeen.sort()).toEqual(["d1", "f3"]);
-    expect(ai.calls.classify).toBe(1); // nothing new → no AI call
-    expect(ai.calls.summarize).toBe(1);
+    expect(ai.calls.analyze).toBe(1); // nothing new → no AI call (all four fit one batch)
 
     // Cursors survive a restart (new app over the same store).
-    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host });
+    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
     conn.cursorsSeen = [];
-    await app.sync.tick();
+    await tick();
     expect(conn.cursorsSeen.sort()).toEqual(["d1", "f3"]);
+    expect(ai.calls.analyze).toBe(1);
   });
 
-  test("without AI: title is the first line and monitor verdict is doubt", async () => {
-    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: null });
+  test("without AI: nothing is created, the conversations stay pending with an error", async () => {
+    app = createApp({ store, token: TOKEN, adapter: idle, connectors: [conn], ai: null, conversations: { quietMs: 0, tickMs: 0 } });
     await mkSpace("A");
     const { acc, place } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "\n  primera línea\nsegunda")];
     conn.placeQueue[acc.id] = [msg(acc.id, "m2", "algo dudoso", place.id)];
-    await app.sync.tick();
-    const byId = (m: string) => store.get("item", `msg-${acc.id}-${m}`)!;
-    expect(byId("m1")).toMatchObject({ title: "primera línea", asksSomething: false, origin: "direct" });
-    expect(byId("m2")).toMatchObject({ verdict: "doubt", title: "algo dudoso", state: "open" });
+    await tick();
+    expect(store.list("item")).toHaveLength(0);
+    const s = await getState();
+    expect(s.triage.pending).toBe(2);
+    expect(s.triage.error).toBeTruthy();
+    // The cursor advanced: the pending work is kept by the engine, not by re-reading.
+    expect(store.getSetting(`cursor.direct.${acc.id}`)).toBe(JSON.stringify("d1"));
   });
 
   test("an AI without key behaves like no AI", async () => {
@@ -320,9 +344,10 @@ describe("message engine", () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
-    await app.sync.tick();
-    expect(ai.calls.summarize).toBe(0);
-    expect(store.get("item", `msg-${acc.id}-m1`)!.title).toBe("hola");
+    await tick();
+    expect(ai.calls.analyze).toBe(0);
+    expect(store.get("item", cid(acc.id, "m1"))).toBeNull();
+    expect((await getState()).triage.pending).toBe(1);
   });
 
   test("a failing account is isolated, shows its error and recovers", async () => {
@@ -331,13 +356,13 @@ describe("message engine", () => {
     const b = lastAccount((await connect("t2")).body);
     conn.failFor.add(a.id);
     conn.directQueue[b.id] = [msg(b.id, "m1", "hola")];
-    await app.sync.tick();
+    await tick();
     let s = await getState();
     expect(s.accounts.find((x) => x.id === a.id)!.error).toBe("boom");
     expect(s.accounts.find((x) => x.id === b.id)!.error).toBeNull();
     expect(store.list("item")).toHaveLength(1);
     conn.failFor.clear();
-    await app.sync.tick();
+    await tick();
     s = await getState();
     expect(s.accounts.every((x) => !x.error)).toBe(true);
   });
@@ -349,7 +374,7 @@ describe("message engine", () => {
     const acB = lastAccount((await connect("t2")).body);
     conn.directQueue[acA.id] = [msg(acA.id, "m1", "para A")];
     conn.directQueue[acB.id] = [msg(acB.id, "m1", "para B")];
-    await app.sync.tick();
+    await tick();
     const sb = await getState();
     expect(sb.queue.map((q) => q.item.title)).toEqual(["Resumen: para B"]);
     const sa = (await call("POST", "/space", { id: a })).body as AppState;
@@ -360,15 +385,15 @@ describe("message engine", () => {
   test("a connector that is not installed marks the account instead of crashing", async () => {
     const sp = await mkSpace("A");
     store.put("account", { id: "acc-x", spaceId: sp.activeSpaceId, kind: "ghost", name: "g" });
-    await app.sync.tick();
+    await tick();
     expect((await getState()).accounts[0].error).toBe("Conector no disponible");
   });
 
   test("demo mode never calls connectors or AI", async () => {
     await call("POST", "/demo", {});
-    await app.sync.tick();
+    await tick();
     expect(conn.calls).toEqual({ connect: 0, disconnect: 0, direct: 0, fetch: 0, send: 0 });
-    expect(ai.calls).toEqual({ classify: 0, summarize: 0, draft: 0, prompt: 0 });
+    expect(ai.calls).toEqual({ classify: 0, summarize: 0, draft: 0, prompt: 0, analyze: 0 });
     expect((await getState()).ai).toMatchObject({ providers: [], effective: null, ready: false });
     expect((await call("POST", "/ai/choice", { scope: "app", choice: null })).status).toBe(409);
     expect((await call("POST", "/accounts", { kind: "fake", fields: { token: "x" } })).status).toBe(409);
@@ -435,16 +460,16 @@ describe("AI choice per space", () => {
     await setChoice("space", choice("claude", PERSONAL)); // B overrides; A follows the default (work)
     conn.directQueue[accA.id] = [msg(accA.id, "a1", "hola A")];
     conn.directQueue[accB.id] = [msg(accB.id, "b1", "hola B")];
-    await app.sync.tick();
-    expect(host.get(WORK).calls.summarize).toBe(1);
-    expect(host.get(PERSONAL).calls.summarize).toBe(1);
-    expect(host.get(CODEX).calls.summarize).toBe(0);
+    await tick();
+    expect(host.get(WORK).calls.analyze).toBe(1);
+    expect(host.get(PERSONAL).calls.analyze).toBe(1);
+    expect(host.get(CODEX).calls.analyze).toBe(0);
 
     // Draft/prompt routes follow the item's space.
-    const idB = `msg-${accB.id}-b1`;
+    const idB = `conv-${accB.id}:t-b1`;
     expect((await call("POST", `/items/${idB}/draft/generate`, {})).body.draft).toBe("borrador .claude-personal");
     await call("POST", "/space", { id: a });
-    const idA = `msg-${accA.id}-a1`;
+    const idA = `conv-${accA.id}:t-a1`;
     expect((await call("POST", `/items/${idA}/draft/generate`, {})).body.draft).toBe("borrador IA");
     expect((await call("POST", `/items/${idB}/draft/generate`, {})).status).toBe(404); // other space
     expect(b).not.toBe(a);
@@ -453,15 +478,19 @@ describe("AI choice per space", () => {
   test("an unusable choice (logged out, missing CLI) behaves like no AI and explains why", async () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
-    host.loggedOut.add(WORK);
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
-    await app.sync.tick();
-    expect(ai.calls.summarize).toBe(0);
-    expect(store.get("item", `msg-${acc.id}-m1`)!.title).toBe("hola");
+    await tick();
+    const id = `conv-${acc.id}:t-m1`;
+    expect(store.get("item", id)).not.toBeNull();
+    host.loggedOut.add(WORK);
+    conn.directQueue[acc.id] = [msg(acc.id, "m2", "otra")];
+    await tick();
+    expect(ai.calls.analyze).toBe(1); // the second one waits: no usable AI
+    expect(store.get("item", `conv-${acc.id}:t-m2`)).toBeNull();
+    expect((await getState()).triage).toMatchObject({ pending: 1 });
     let s = (await getState()).ai;
     expect(s).toMatchObject({ effective: null, ready: false });
     expect(s.error).toContain(WORK);
-    const id = `msg-${acc.id}-m1`;
     expect((await call("POST", `/items/${id}/draft/generate`, {})).status).toBe(409);
 
     host.loggedOut.clear();
@@ -476,8 +505,9 @@ describe("AI choice per space", () => {
     const { acc, place } = await setupMonitor();
     ai.fail = "sesión vencida en /h/.claude-work";
     conn.placeQueue[acc.id] = [msg(acc.id, "m1", "uno", place.id)];
-    await app.sync.tick();
-    expect(store.get("item", `msg-${acc.id}-m1`)).toMatchObject({ verdict: "doubt", title: "uno" }); // fallback
+    await tick();
+    expect(store.get("item", `conv-${acc.id}:t-m1`)).toBeNull(); // stays pending, retried later
+    expect((await getState()).triage).toMatchObject({ pending: 1, error: "sesión vencida en /h/.claude-work" });
     expect((await getState()).ai.error).toBe("sesión vencida en /h/.claude-work");
     // A failure of another choice does not show here.
     expect(((await setChoice("space", choice("claude", PERSONAL))).body as AppState).ai.error).toBeNull();
@@ -485,8 +515,11 @@ describe("AI choice per space", () => {
     expect((await getState()).ai.error).toBe("sesión vencida en /h/.claude-work");
     ai.fail = null;
     conn.placeQueue[acc.id] = [msg(acc.id, "m2", "dos", place.id)];
-    await app.sync.tick();
+    await tick();
+    await app.conversations.drain({ force: true }); // the failed one is retried now (normally after the backoff)
     expect((await getState()).ai.error).toBeNull();
+    expect((await getState()).triage).toMatchObject({ pending: 0, error: null });
+    expect(store.get("item", `conv-${acc.id}:t-m1`)).not.toBeNull();
   });
 
   test("the old API-key route is gone", async () => {
@@ -499,8 +532,8 @@ describe("drafts and agent prompts", () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
-    await app.sync.tick();
-    return `msg-${acc.id}-m1`;
+    await tick();
+    return `conv-${acc.id}:t-m1`;
   }
 
   test("draft/generate stores the draft; agent/prompt returns a prompt", async () => {
@@ -534,14 +567,14 @@ describe("replies", () => {
     const { acc, place } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
     conn.placeQueue[acc.id] = [msg(acc.id, "m2", "x", place.id)];
-    await app.sync.tick();
-    return { spaceId, acc, id: `msg-${acc.id}-m1` };
+    await tick();
+    return { spaceId, acc, id: `conv-${acc.id}:t-m1` };
   }
 
   test("no code path other than POST /items/:id/reply calls sendReply", async () => {
     const { id } = await withItem();
     // A full cycle plus every other route that touches items.
-    await app.sync.tick();
+    await tick();
     await call("POST", "/agents/refresh", {});
     await call("POST", `/items/${id}/draft/generate`, {});
     await call("POST", `/items/${id}/agent/prompt`, {});
@@ -560,7 +593,7 @@ describe("replies", () => {
 
     // Never twice, and the sync never sends on its own.
     expect((await call("POST", `/items/${id}/reply`, { text: "otra vez" })).status).toBe(409);
-    await app.sync.tick();
+    await tick();
     expect(conn.calls.send).toBe(1);
   });
 
@@ -570,7 +603,7 @@ describe("replies", () => {
     const r = await call("POST", `/items/${id}/reply`, { text: "hola" });
     expect(r.status).toBe(502);
     expect(conn.calls.send).toBe(1);
-    await app.sync.tick();
+    await tick();
     expect(conn.calls.send).toBe(1);
     const it = store.get("item", id)!;
     expect(it.state).toBe("open");
@@ -611,8 +644,8 @@ describe("thread route and Slack-like text", () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
     conn.directQueue[acc.id] = [{ ...msg(acc.id, "m1", "hola"), where: "DM" }];
-    await app.sync.tick();
-    return { acc, id: `msg-${acc.id}-m1` };
+    await tick();
+    return { acc, id: `conv-${acc.id}:t-m1` };
   }
 
   test("returns the connector thread with focusId; appends the item's message if missing", async () => {
@@ -647,20 +680,20 @@ describe("thread route and Slack-like text", () => {
     await mkSpace("A");
     const { acc } = await setupMonitor();
     conn.directQueue[acc.id] = [msg(acc.id, "m1", "hey <@U9> mira"), msg(acc.id, "m2", "ya <@U1|Ana> *ok*")];
-    await app.sync.tick();
-    const id = `msg-${acc.id}-m1`;
+    await tick();
+    const id = `conv-${acc.id}:t-m1`;
     expect(store.get("item", id)!.message!.text).toContain("<@U9>");
     let n = 0;
     conn.resolveText = async (_a, t) => (n++, t.replace("<@U9>", "<@U9|Ana>"));
-    await app.sync.tick();
+    await tick();
     const it = store.get("item", id)!;
     expect(it.message!.text).toBe("hey <@U9|Ana> mira");
     expect(it.excerpt).toBe("hey @Ana mira");
     expect(it.title).not.toContain("<");
     const calls = n;
-    await app.sync.tick();
+    await tick();
     expect(n).toBe(calls); // labeled items are not touched again
     expect(store.get("item", id)!.message!.text).toBe("hey <@U9|Ana> mira");
-    expect(store.get("item", `msg-${acc.id}-m2`)!.message!.text).toBe("ya <@U1|Ana> *ok*");
+    expect(store.get("item", `conv-${acc.id}:t-m2`)!.message!.text).toBe("ya <@U1|Ana> *ok*");
   });
 });

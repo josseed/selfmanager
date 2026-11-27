@@ -257,3 +257,17 @@ Los agentes corren con **Sonnet**; Opus solo define contratos, integra y revisa.
 |---|---|
 | Ola 2 | Crear la app de Slack desde el manifiesto y dar el token; la API key de Claude. Ambos se piden con la tarjeta de secretos, nunca en el chat. |
 | Ola 3 | Crear el cliente OAuth en Google Cloud (con tus cuentas como usuarios de prueba) y el bot de Discord. |
+
+## Ola 8: conversaciones analizadas completas
+
+**Problema:** un ítem por mensaje, resumido solo por un modelo rápido y nunca revisado, llenaba la cola de ruido y no entendía el contexto. Ahora cada DM, grupo o hilo es **un solo ítem** (`conv-<clave>`) que la IA vuelve a leer completo cada vez que la conversación cambia.
+
+**Motor (`packages/core/src/conversations.ts`):**
+1. **Identidad:** `refOf(cuenta, mensaje)`: DM → `placeId`; grupo → `placeId`; hilo → `cuenta:threadKey`. El ítem es `conv-<clave>`.
+2. **`touch()`:** todas las entradas (sondeo de directos, Slack en vivo, monitores, tus mensajes enviados y los de la escucha en vivo, respuestas enviadas desde la app) solo marcan la conversación como pendiente. Se analiza tras 45 s sin novedades (cada mensaje nuevo lo retrasa, tope 3 min desde el primero). Se ignoran mensajes ya vistos o iguales a `lastMessageId`. Lo pendiente se guarda en `conv.pending` y sobrevive al reinicio.
+3. **Repaso:** en cada pasada, hasta 10 conversaciones abiertas/esperando (por turnos) se consultan con `connector.conversation(…, 3)`; si el último mensaje cambió, se marcan. Así se notan tus respuestas o que otro lo resolvió aunque Slack en vivo esté apagado.
+4. **Trabajador:** un temporizador (5 s, `unref`) toma las conversaciones vencidas, hasta 6 por llamada a `ai.analyze(perfil, correcciones[0..15], conversaciones, yo)`, una llamada a la vez por espacio y cuenta. Sin IA o con error: se mantienen pendientes, reintento a los 2 min y el error se muestra en `triage.error`. Las que la IA omite se reintentan (máx. 3).
+5. **Veredicto → estado:** `te_toca` abre (o mantiene pospuesto); `esperas` pasa a "esperando" con seguimiento (vencimiento en horas hábiles del espacio); `resuelto`/`info` cierran solos (`autoClosed`, listados en "Se ordenó solo hoy"; si nadie más escribió, no se crea nada). Si esperabas y contestan: `te_toca` con `followUp.status = "respondio"`. Un vencimiento sin respuesta vuelve a la cola como "vencido".
+6. **Tú mandas:** "Hecho/Reabrir/No es para mí/Deshacer" guardan `userDecision`; la IA no lo pisa hasta que llegue un mensaje más nuevo. "No es para mí" y "Deshacer" crean **correcciones** (por espacio) que se envían como ejemplos en cada análisis.
+7. **Perfil "Cómo trabajo":** ajuste `triage.profile.<espacio>` (vacío = `DEFAULT_PROFILE`), se envía en cada análisis. Guardarlo no reanaliza lo existente.
+8. **Migración (una vez, `triage.migrated.v1`):** los ítems por mensaje vivos (`msg-…`, `out-…`) vuelven a analizarse como conversación y quedan `done` con `supersededBy`, ocultos en todas las listas. Los ya cerrados quedan como historial. Ya no se sondea `answers()`: el repaso lo cubre.
