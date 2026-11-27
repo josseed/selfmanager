@@ -4,7 +4,7 @@
 // with `pnpm core`.
 import type { Place } from "@selfmanager/core/src/model";
 import type { ConnectField, ConnectorInfo } from "@selfmanager/core/src/connectors/types";
-import type { Item, Account, AgentProject, AgentSession, AgentRun, AgentStatus } from "@selfmanager/core/src/model";
+import type { Item, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Correction } from "@selfmanager/core/src/model";
 import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
@@ -14,7 +14,7 @@ import type {
 } from "@selfmanager/core/src/contract";
 
 export type {
-  Item, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
+  Item, Correction, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
 };
@@ -83,6 +83,11 @@ export const api = {
   // Wave 4
   /** Opens an https link in its native app (T3 Code, Slack) or the default browser. */
   open: (url: string) => post<{ ok: true }>("/open", { url }),
+  // Wave 8
+  notMine: (id: string, reason?: string) => post<Item>(`/items/${enc(id)}`, { action: "notMine", reason } satisfies ItemActionReq),
+  undoAuto: (id: string, reason?: string) => post<Item>(`/items/${enc(id)}`, { action: "undoAuto", reason } satisfies ItemActionReq),
+  saveProfile: (profile: string) => post<AppState>("/triage/profile", { profile }),
+  removeCorrection: (id: string) => post<AppState>(`/corrections/${enc(id)}/remove`, {}),
 };
 
 // Wave 4: Agentes canvas (kept apart from `api` so it merges cleanly with the `open` call)
