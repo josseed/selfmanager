@@ -2,10 +2,16 @@
 // of whatever the model returns. A provider (Claude Code, Codex) only supplies a `Backend`
 // that runs one prompt and returns text. Output is only text/data: nothing here sends anything.
 import { plainText } from "../connectors/slack-text";
-import type { Item, Message, Verdict } from "../model";
+import type { ConvStatus, Correction, Item, Message, Verdict } from "../model";
 import { AIError } from "./cli";
 import {
   AGENT_SYSTEM,
+  ANALYZE_SCHEMA,
+  ANALYZE_SYSTEM,
+  ANALYZE_TASK,
+  conversationBlock,
+  correctionsBlock,
+  profileBlock,
   AREAS_SCHEMA,
   AREAS_SYSTEM,
   AREAS_TASK,
@@ -28,7 +34,7 @@ import {
   messageBlock,
   messagesBlock,
 } from "./prompts";
-import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, ProjectBriefText } from "./types";
+import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ConversationInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -76,6 +82,9 @@ export const DRAFT_TIMEOUT_MS = 120_000;
 export const DIGEST_BATCH = 10;
 const DIGEST_TIMEOUT_MS = 90_000;
 const CLUSTER_TIMEOUT_MS = 180_000;
+const ANALYZE_BATCH = 6;
+const ANALYZE_TIMEOUT_MS = 180_000;
+const CONV_STATUS: ReadonlySet<string> = new Set<ConvStatus>(["te_toca", "esperas", "resuelto", "info"]);
 const MAX_BRIEF = 3000;
 const MAX_TOPIC_NAME = 80;
 const MAX_AREA_NAME = 40;
@@ -365,9 +374,44 @@ export function createAI(rawBackend: Backend): AI {
     return { areas };
   }
 
-  // Wave 8: implemented by the "ai" agent.
-  async function analyze(): Promise<ConversationVerdict[]> {
-    throw new AIError("analyze: no implementado");
+  async function analyze(
+    profile: string,
+    corrections: Correction[],
+    conversations: ConversationInput[],
+    me: string,
+  ): Promise<ConversationVerdict[]> {
+    const out: ConversationVerdict[] = [];
+    const head = `${profileBlock(profile)}\n\n${correctionsBlock(corrections)}\n\n<yo>${esc(me)}</yo>`;
+    for (let i = 0; i < conversations.length; i += ANALYZE_BATCH) {
+      const batch = conversations.slice(i, i + ANALYZE_BATCH);
+      const text = await backend.run({
+        tier: "smart",
+        system: ANALYZE_SYSTEM,
+        user: `${head}\n\n${batch.map(conversationBlock).join("\n\n")}\n\n${ANALYZE_TASK}`,
+        schema: ANALYZE_SCHEMA,
+        timeoutMs: ANALYZE_TIMEOUT_MS,
+      });
+      const known = new Set(batch.map((c) => c.id));
+      const seen = new Set<string>();
+      for (const r of parseResults(text)) {
+        if (!r || typeof r !== "object") continue;
+        const o = r as Record<string, unknown>;
+        if (typeof o.id !== "string" || !known.has(o.id) || seen.has(o.id)) continue;
+        if (typeof o.status !== "string" || !CONV_STATUS.has(o.status)) continue;
+        const title = sanitizeTitle(o.title);
+        if (!title) continue;
+        seen.add(o.id);
+        out.push({
+          id: o.id,
+          status: o.status as ConvStatus,
+          title,
+          why: flat(o.why, 240),
+          who: flat(o.who, 60),
+          asksSomething: o.asksSomething === true,
+        });
+      }
+    }
+    return out;
   }
 
   return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas, analyze };
