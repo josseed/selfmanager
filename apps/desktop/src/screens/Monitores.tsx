@@ -1,9 +1,13 @@
 import { useState } from "react";
-import { Pencil, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, ExternalLink, Pencil, Plus, Trash2 } from "lucide-react";
+import { Conversation } from "@/components/Conversation";
+import { SendToT3 } from "@/components/SendToT3";
+import { openExternal } from "@/lib/open";
 import { api, type AppState, type Item } from "../api";
 import { MonitorEditor } from "@/components/MonitorEditor";
 import { ago, kindMark } from "../util";
 import { cn } from "@/lib/utils";
+import { ReasonDialog } from "@/components/ReasonDialog";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/PageHeader";
@@ -23,7 +27,7 @@ function verdictOf(m: Item): Item["verdict"] {
   return m.verdict;
 }
 
-export function Monitores({ state, onState }: { state: AppState; onState: (s: AppState) => void }) {
+export function Monitores({ state, onState, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; onOpenInAhora: (id: string) => void }) {
   const [selId, setSelId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"new" | "edit" | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
@@ -121,16 +125,7 @@ export function Monitores({ state, onState }: { state: AppState; onState: (s: Ap
                           <span className="tabular-nums">{msgs.length}</span>
                         </div>
                         <div className="overflow-hidden rounded-lg border bg-card">
-                          {msgs.map((m) => (
-                            <article key={m.id} className="flex flex-col gap-1 border-b px-3 py-2.5 last:border-b-0">
-                              <div className="flex items-center gap-2">
-                                <span className="font-medium">{m.title}</span>
-                                <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.source} · {ago(m.waitingSince)}</span>
-                              </div>
-                              {m.conversation?.why && <div className="border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
-                              {m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
-                            </article>
-                          ))}
+                          {msgs.map((m) => <MonitorRow key={m.id} m={m} state={state} onState={onState} onOpenInAhora={onOpenInAhora} />)}
                         </div>
                       </div>
                     );
@@ -156,5 +151,60 @@ export function Monitores({ state, onState }: { state: AppState; onState: (s: Ap
         />
       )}
     </>
+  );
+}
+
+const SOURCE_LABEL: Record<string, string> = { slack: "Abrir en Slack" };
+
+/** One monitored conversation: click to see the thread and act on it. Nothing here sends a message. */
+function MonitorRow({ m, state, onState, onOpenInAhora }: { m: Item; state: AppState; onState: (s: AppState) => void; onOpenInAhora: (id: string) => void }) {
+  const [open, setOpen] = useState(false);
+  const [t3Open, setT3Open] = useState(false);
+  const [notMineOpen, setNotMineOpen] = useState(false);
+  const run = m.agentRun;
+  const original = m.message?.url || m.url;
+  const originalLabel = SOURCE_LABEL[m.source.toLowerCase().split(/[\s·:/]/)[0] ?? ""] ?? "Abrir original";
+  // Replying lives only in Ahora, which can show just the items in the pendientes queue.
+  const canReply = state.queue.some((q) => q.item.id === m.id);
+  const canDismiss = !!m.conversation && m.state !== "done";
+  const refresh = () => { void api.state().then(onState); };
+  return (
+    <article className={cn("flex flex-col border-b last:border-b-0", open && "bg-accent/25")}>
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex flex-col gap-1 px-3 py-2.5 text-left hover:bg-accent/40">
+        <div className="flex w-full items-center gap-2">
+          <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
+          <span className="font-medium">{m.title}</span>
+          {run && <Tag tone="info">En T3</Tag>}
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.source} · {ago(m.waitingSince)}</span>
+        </div>
+        {m.conversation?.why && <div className="ml-5 border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
+        {!open && m.excerpt && <div className="ml-5 line-clamp-2 whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2.5 px-3 pb-3 pl-8">
+          {m.message ? <Conversation itemId={m.id} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+          <div className="flex flex-wrap items-center gap-2">
+            {run
+              ? <Button size="xs" onClick={() => void openExternal(run.url)}>Abrir en T3<ExternalLink /></Button>
+              : <Button size="xs" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
+            {canReply && <Button variant="outline" size="xs" onClick={() => onOpenInAhora(m.id)}>Responder</Button>}
+            {original && <Button variant="ghost" size="xs" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
+            {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setNotMineOpen(true)}>No es para mí…</Button>}
+          </div>
+          {t3Open && <SendToT3 item={m} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
+          {canDismiss && (
+            <ReasonDialog
+              open={notMineOpen}
+              onOpenChange={setNotMineOpen}
+              title="No es para mí"
+              description="La IA lo usará como ejemplo para no repetirlo."
+              confirm="No es para mí"
+              placeholder="Por qué no es para ti (opcional)"
+              onConfirm={async (reason) => { await api.notMine(m.id, reason); refresh(); }}
+            />
+          )}
+        </div>
+      )}
+    </article>
   );
 }

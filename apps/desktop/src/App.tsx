@@ -94,6 +94,14 @@ export function App() {
     followUp: (action) => { if (heroId) void act(heroId, { action }); },
   };
 
+  /** "Responder" from Monitores: open Ahora on the pendientes tab with this item as the hero. */
+  const openInAhora = useCallback((id: string) => {
+    setTab("pendientes");
+    setSelected(id);
+    setCursorId(null);
+    setView("ahora");
+  }, []);
+
   const switchSpace = async (id: string) => {
     if (!state || id === state.activeSpaceId) return;
     try { setState(await api.switchSpace(id)); setSelected(null); setCursorId(null); setError(false); } catch { setError(true); }
@@ -141,7 +149,7 @@ export function App() {
         <Sidebar state={state} view={view} setView={setView} onSwitchSpace={switchSpace} openPalette={() => setPalette(true)} />
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
-          {view === "monitores" && <Monitores state={state} onState={setState} />}
+          {view === "monitores" && <Monitores state={state} onState={setState} onOpenInAhora={openInAhora} />}
           {view === "agentes" && <Agentes state={state} />}
           {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>
