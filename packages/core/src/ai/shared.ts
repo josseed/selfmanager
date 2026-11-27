@@ -28,7 +28,7 @@ import {
   messageBlock,
   messagesBlock,
 } from "./prompts";
-import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ClusterOutput, DigestInput, DigestOutput, ProjectBriefText } from "./types";
+import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -365,5 +365,10 @@ export function createAI(rawBackend: Backend): AI {
     return { areas };
   }
 
-  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas };
+  // Wave 8: implemented by the "ai" agent.
+  async function analyze(): Promise<ConversationVerdict[]> {
+    throw new AIError("analyze: no implementado");
+  }
+
+  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas, analyze };
 }

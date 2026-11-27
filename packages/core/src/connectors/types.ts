@@ -1,4 +1,4 @@
-import type { Account, Message, Place } from "../model";
+import type { Account, ConvRef, Message, Place } from "../model";
 
 export interface Cursor {
   value: string | null;
@@ -68,6 +68,13 @@ export interface MessageConnector {
   directToMe(account: Account, since: Cursor): Promise<{ messages: Message[]; cursor: Cursor }>;
   /** Recent messages of one conversation, oldest first (context for drafts). */
   thread(account: Account, message: Message): Promise<Message[]>;
+  /**
+   * Wave 8: the latest messages of a whole conversation, oldest first, YOURS INCLUDED (`mine: true`),
+   * bots and system messages excluded. DM/group: last `limit` messages of the channel (top level;
+   * threads inside a DM are folded in by their root). Thread: root + last `limit - 1` replies.
+   * Optional: without it the engine falls back to `thread(lastMessage)`.
+   */
+  conversation?(account: Account, ref: ConvRef, limit: number): Promise<Message[]>;
   /** Turns the connector's raw markup (mentions, links) into readable text. Never throws. Optional. */
   resolveText?(account: Account, text: string): Promise<string>;
   /** Team id and url of the account's workspace (Slack). Optional; used to open links in the native app. */

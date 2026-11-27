@@ -3,7 +3,7 @@
 // delimited blocks and the model is told so. No AI output ever triggers a send: drafts are
 // only shown to the user.
 import type { AiChoice, AiProviderView } from "../contract";
-import type { Item, Message, Monitor, Verdict } from "../model";
+import type { ConvRef, ConvStatus, Correction, Item, Message, Monitor, Verdict } from "../model";
 
 export interface Classification {
   messageId: string;
@@ -70,6 +70,34 @@ export interface AreasOutput {
   areas: { id: string; name: string; topicIds: string[] }[];
 }
 
+/** Wave 8: one conversation to analyse. Messages oldest first, `mine` marks the user's own. All DATA. */
+export interface ConversationInput {
+  id: string; // echoed back
+  kind: ConvRef["kind"];
+  /** "DM con Daniel", "#jurisprudencia (hilo)". */
+  where: string;
+  /** Set when it comes from a monitored place: the monitor's rule also decides what is work. */
+  monitor: Pick<Monitor, "name" | "rule"> | null;
+  messages: Message[];
+  /** The previous analysis, if any, so the AI can tell what changed. */
+  previous: { status: ConvStatus; title: string; why: string } | null;
+  /** Last manual decision on it (e.g. the user said "no es para mí" before), as context. */
+  userDecision: "done" | "not_mine" | "reopen" | null;
+}
+
+export interface ConversationVerdict {
+  id: string;
+  status: ConvStatus;
+  /** te_toca: what you have to do, imperative, <= 90 chars ("Aprobar los PRs de Daniel"). Otherwise a one-line summary. */
+  title: string;
+  /** 1-2 lines, Spanish, <= 240 chars: the evidence ("Pregunta si ya pueden aprobar; no le has respondido"). */
+  why: string;
+  /** Other people involved, <= 60 chars. */
+  who: string;
+  /** Someone explicitly asks YOU (drives notifications). */
+  asksSomething: boolean;
+}
+
 export interface AI {
   /** Is the CLI installed and logged in for this account? */
   ready(): Promise<boolean>;
@@ -89,6 +117,12 @@ export interface AI {
   cluster(input: ClusterInput): Promise<ClusterOutput>;
   /** Spread topics into 3-6 stable areas with short Spanish names (capable model). */
   areas(input: AreasInput): Promise<AreasOutput>;
+  /**
+   * Wave 8: analyse whole conversations against the user's profile ("Cómo trabajo"), the monitor rule
+   * and past corrections (capable model, batches of at most 6). Conversations the model skipped or
+   * answered invalidly are omitted (the caller keeps their previous state and retries later).
+   */
+  analyze(profile: string, corrections: Correction[], conversations: ConversationInput[], me: string): Promise<ConversationVerdict[]>;
 }
 
 /** What the core talks to: detection plus one AI per (provider, account) choice. */

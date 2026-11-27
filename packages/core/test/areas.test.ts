@@ -16,6 +16,9 @@ const NOW = Date.parse("2026-06-01T00:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3_600_000).toISOString();
 
 class FakeAI implements AI {
+  async analyze(): Promise<never[]> {
+    return [];
+  }
   calls: AreasInput[] = [];
   areasFn: (i: AreasInput) => AreasOutput = () => ({ areas: [] });
   fail: Error | null = null;

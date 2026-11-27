@@ -2,7 +2,7 @@
 // main.ts; the UI calls them through apps/desktop/src/api.ts. Every route except /health
 // needs `Authorization: Bearer <token>`. Everything is scoped to the active space: the core
 // never returns items, sessions or projects that belong to another space.
-import type { Account, AgentProject, AgentSession, Item, Message, Monitor } from "./model";
+import type { Account, AgentProject, AgentSession, Correction, Item, Message, Monitor } from "./model";
 import type { Detection } from "./agents/types";
 import type { ConnectorInfo } from "./connectors/types";
 import type { QueueEntry } from "./queue";
@@ -59,6 +59,19 @@ export interface AppState {
   waiting: Item[];
   /** Wave 7: business hours before an unanswered question is flagged, for the active space (default 24). */
   followUpHours: number;
+  /** Wave 8: conversation triage of the active space. */
+  triage: {
+    /** "Cómo trabajo": free text the AI reads in every analysis (setting `triage.profile.<spaceId>`). */
+    profile: string;
+    /** Newest first, max 30. */
+    corrections: Correction[];
+    /** Conversation items the AI closed by itself since local midnight, newest first ("Se ordenó solo hoy"). */
+    autoClosedToday: Item[];
+    /** Conversations waiting to be (re)analysed right now. */
+    pending: number;
+    /** Last analysis error, null when fine. */
+    error: string | null;
+  };
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
   connectors: (ConnectorInfo & { appConfigured: boolean })[];
   /**
@@ -102,11 +115,24 @@ export type RefreshReq = Record<string, never>;
 
 /** POST /items/:id — returns the Item. */
 export interface ItemActionReq {
-  /** Wave 7: "stopWaiting" = "Ya no espero" (done); "keepWaiting" = "Seguir esperando" (back to waiting, new dueAt). */
-  action: "done" | "snooze" | "reopen" | "draft" | "stopWaiting" | "keepWaiting";
+  /**
+   * Wave 7: "stopWaiting" = "Ya no espero" (done); "keepWaiting" = "Seguir esperando" (back to waiting, new dueAt).
+   * Wave 8 (conversation items): "notMine" = "No es para mí…" (done + Correction not_mine with `reason`);
+   * "undoAuto" = "Deshacer" on something the AI closed (open again + Correction was_mine with `reason`).
+   * "done"/"reopen" on a conversation item also set conversation.userDecision.
+   */
+  action: "done" | "snooze" | "reopen" | "draft" | "stopWaiting" | "keepWaiting" | "notMine" | "undoAuto";
   until?: string;
   draft?: string;
+  /** notMine / undoAuto: optional words of the user (<= 300 chars). */
+  reason?: string;
 }
+
+/** POST /triage/profile — save "Cómo trabajo" of the active space (<= 6000 chars). Returns AppState. */
+export interface TriageProfileReq { profile: string }
+
+/** POST /corrections/:id/remove — forget one correction of the active space. Returns AppState. */
+export type RemoveCorrectionReq = Record<string, never>;
 
 /**
  * POST /items/:id/agent — "Enviar a T3": start a T3 thread in a project of the active space.

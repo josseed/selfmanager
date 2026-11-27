@@ -83,6 +83,9 @@ class FakeConnector implements MessageConnector {
 }
 
 class FakeAI implements AI {
+  async analyze(): Promise<never[]> {
+    return [];
+  }
   ok = true;
   fail: string | null = null;
   calls = { classify: 0, summarize: 0, draft: 0, prompt: 0 };

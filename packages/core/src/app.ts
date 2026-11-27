@@ -146,6 +146,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       digest: wrap(inner.digest.bind(inner)),
       cluster: wrap(inner.cluster.bind(inner)),
       areas: wrap(inner.areas.bind(inner)),
+      analyze: wrap(inner.analyze.bind(inner)),
     };
   }
 
@@ -250,6 +251,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       queue: buildQueue(items),
       waiting: buildWaiting(items),
       followUpHours: followUpHours(spaceId),
+      // Wave 8: filled by the conversation engine (agent "core").
+      triage: { profile: "", corrections: [], autoClosedToday: [], pending: 0, error: null },
       snoozed: buildSnoozed(items),
       resolved: buildResolved(items),
       monitors,

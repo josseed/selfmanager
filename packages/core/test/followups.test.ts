@@ -82,6 +82,9 @@ class Conn implements MessageConnector {
 }
 
 class FakeAI implements AI {
+  async analyze(): Promise<never[]> {
+    return [];
+  }
   ok = true;
   fail = false;
   seen: string[] = [];
