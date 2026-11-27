@@ -473,6 +473,61 @@ describe("slack connector", () => {
     expect(r.map((m) => m.text)).toEqual(["dos", "tres"]);
   });
 
+  test("conversation de un DM devuelve los últimos N incluyendo los propios y sin bots", async () => {
+    const s = setup({
+      "conversations.history": () => ({
+        ok: true,
+        messages: [
+          { ts: "1700000005.000000", user: "UME", text: "cinco" },
+          { ts: "1700000004.000000", bot_id: "B1", text: "bot" },
+          { ts: "1700000003.000000", user: "UALICE", text: "", files: [{ id: "F1" }], subtype: "file_share" },
+          { ts: "1700000002.000000", user: "UALICE", text: "dos" },
+          { ts: "1700000001.000000", user: "UALICE", text: "uno" },
+        ],
+      }),
+    });
+    withToken(s);
+    const ref = { accountId: "acc1", key: "acc1:D1", kind: "dm" as const, threadKey: "D1:1700000005.000000", placeId: "acc1:D1" };
+    const r = await s.slack.conversation!(account, ref, 3);
+    expect(r.map((m) => m.text)).toEqual(["dos", "", "cinco"]);
+    expect(r.map((m) => m.mine)).toEqual([undefined, undefined, true]);
+    expect(r[2].author).toBeTruthy();
+    expect(s.reqs.find((x) => x.method === "conversations.history")!.params).toMatchObject({ channel: "D1" });
+  });
+
+  test("conversation de un hilo pagina y devuelve la raíz + últimas respuestas", async () => {
+    const s = setup({
+      "conversations.replies": (p) =>
+        p.cursor === "CUR2"
+          ? { ok: true, messages: [{ ts: "1700000004.000000", user: "UME", text: "cuatro", thread_ts: "1700000001.000000" }] }
+          : {
+              ok: true,
+              has_more: true,
+              response_metadata: { next_cursor: "CUR2" },
+              messages: [
+                { ts: "1700000001.000000", user: "UALICE", text: "raiz", thread_ts: "1700000001.000000" },
+                { ts: "1700000002.000000", user: "UBOB", text: "dos", thread_ts: "1700000001.000000" },
+                { ts: "1700000003.000000", user: "UBOB", text: "tres", thread_ts: "1700000001.000000" },
+              ],
+            },
+    });
+    withToken(s);
+    const ref = { accountId: "acc1", key: "acc1:C1:1700000001.000000", kind: "thread" as const, threadKey: "C1:1700000001.000000", placeId: "acc1:C1" };
+    const r = await s.slack.conversation!(account, ref, 3);
+    expect(r.map((m) => m.text)).toEqual(["raiz", "tres", "cuatro"]);
+    expect(r[2].mine).toBe(true);
+    expect(r[0].mine).toBeUndefined();
+    expect(s.reqs.filter((x) => x.method === "conversations.replies")).toHaveLength(2);
+  });
+
+  test("conversation de un hilo de un solo mensaje devuelve solo la raíz", async () => {
+    const s = setup({ "conversations.replies": () => ({ ok: true, messages: [{ ts: "1700000001.000000", user: "UALICE", text: "solo" }] }) });
+    withToken(s);
+    const ref = { accountId: "acc1", key: "acc1:C1:1700000001.000000", kind: "thread" as const, threadKey: "C1:1700000001.000000", placeId: "acc1:C1" };
+    const r = await s.slack.conversation!(account, ref, 5);
+    expect(r.map((m) => m.text)).toEqual(["solo"]);
+  });
+
   test("sendReply publica en el mismo canal con thread_ts del padre", async () => {
     const s = setup({ "chat.postMessage": () => ({ ok: true, ts: "1.1" }) });
     withToken(s);
