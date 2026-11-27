@@ -9,6 +9,7 @@ import { ConnectorRegistry } from "./connectors/registry";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq } from "./contract";
+import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import type { Account, Item, Message, Monitor, Place } from "./model";
@@ -73,6 +74,8 @@ export interface AppOptions {
   /** Runs /usr/bin/open (tests pass a fake). */
   openRunner?: OpenRunner;
   /** Slack Socket Mode plumbing; tests pass fakes (no network). Default: global fetch and WebSocket. */
+  /** Wave 8: tuning of the conversation worker (tests pass tickMs 0 and call `conversations.drain()`). */
+  conversations?: { quietMs?: number; capMs?: number; tickMs?: number; retryMs?: number; now?: () => number };
   live?: { fetch?: typeof fetch; createSocket?: (url: string) => SocketLike; timers?: Timers; random?: () => number };
 }
 
@@ -104,7 +107,7 @@ function parseChoice(raw: string | null): AiChoice | null {
   return null;
 }
 
-export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, dataDir = join(tmpdir(), "selfmanager-data"), live: liveOpts }: AppOptions) {
+export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, conversations: convOpts, dataDir = join(tmpdir(), "selfmanager-data"), live: liveOpts }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
@@ -165,7 +168,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   }
 
   const notices = new Notices(store);
-  const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices });
+  const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices, conversations: convOpts });
+  const conversations = engine.conversations;
   const analysis = new AnalysisEngine({ store, adapter, dataDir });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), () => analysis.step());
@@ -201,8 +205,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       save: (keys) => store.setSetting(threadsKey(account.id), JSON.stringify(keys)),
     }),
   });
-  // Your own messages (live) feed "Esperando a otros" right away instead of waiting for the next pass.
-  live.onOwnMessage((account) => engine.ownMessageSoon(account));
+  // Your own messages (live) re-open the analysis of their conversation (you may have answered or now wait on someone).
+  live.onOwnMessage((account, m) => engine.touchOwn(account, m));
 
   const hasSecret = (key: string) => secrets.get(key).then((v) => v !== null && v !== "", () => false);
 
@@ -221,7 +225,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     const accounts = spaceId ? store.list("account", spaceId) : [];
     const places = store.list("place").filter((p) => accounts.some((a) => a.id === p.accountId));
     const monitors: MonitorView[] = (spaceId ? store.list("monitor", spaceId) : []).map((m) => {
-      const mine = items.filter((i) => i.monitorId === m.id && i.state !== "done");
+      // Wave 8: what the AI closed by itself stays listed in its monitor.
+      const mine = items.filter((i) => i.monitorId === m.id && !i.supersededBy && (i.state !== "done" || i.conversation?.autoClosed));
+      const open = mine.filter((i) => i.state !== "done");
       return {
         ...m,
         sources: m.placeIds.flatMap((id) => {
@@ -230,8 +236,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           return p && a ? [{ placeId: p.id, name: p.name, placeKind: p.kind, accountId: a.id, accountKind: a.kind, accountName: a.name }] : [];
         }),
         counts: {
-          work: mine.filter((i) => i.verdict === "work").length,
-          doubt: mine.filter((i) => i.verdict === "doubt").length,
+          work: open.filter((i) => i.verdict === "work").length,
+          doubt: open.filter((i) => i.verdict === "doubt").length,
         },
         messages: mine,
       };
@@ -251,8 +257,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       queue: buildQueue(items),
       waiting: buildWaiting(items),
       followUpHours: followUpHours(spaceId),
-      // Wave 8: filled by the conversation engine (agent "core").
-      triage: { profile: "", corrections: [], autoClosedToday: [], pending: 0, error: null },
+      triage: {
+        profile: spaceId ? conversations.profileOf(spaceId) : DEFAULT_PROFILE,
+        corrections: spaceId ? conversations.corrections(spaceId) : [],
+        autoClosedToday: spaceId ? conversations.autoClosedToday(spaceId) : [],
+        pending: spaceId ? conversations.pendingCount(spaceId) : 0,
+        error: spaceId ? conversations.error(spaceId) : null,
+      },
       snoozed: buildSnoozed(items),
       resolved: buildResolved(items),
       monitors,
@@ -432,6 +443,20 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         if (!sp) throw bad("no active space");
         engine.setFollowUpHours(sp, h);
       }
+      return json(await state());
+    }
+
+    if (pathname === "/triage/profile") {
+      const b = await readBody();
+      if (typeof b.profile !== "string" || b.profile.trim().length > 6000) throw bad("invalid profile");
+      const sp = activeSpaceId();
+      if (!sp) throw bad("no active space");
+      conversations.setProfile(sp, b.profile);
+      return json(await state());
+    }
+
+    if (seg[0] === "corrections" && seg.length === 3 && seg[2] === "remove") {
+      if (!conversations.removeCorrection(activeSpaceId(), seg[1])) throw notFound();
       return json(await state());
     }
 
@@ -674,6 +699,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         store.deleteSettings(`cursor.monitor.${m.id}.${account.id}`);
       }
       accountCursorKeys(account.id).forEach((k) => store.deleteSettings(k));
+      conversations.dropAccount(account.id);
       store.delete("account", account.id);
       return json(await state());
     }
@@ -786,7 +812,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         sending.delete(item.id);
       }
       // If what you sent asks something, follow it (reads only; never blocks or fails the reply).
-      if (sent) void engine.trackReply(account, item, sent).catch(() => {});
+      if (sent) engine.trackReply(account, item, sent);
       return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), closedAt: new Date().toISOString(), state: "done" }));
     }
 
@@ -794,15 +820,36 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const item = activeItem(seg[1]);
       const b = await readBody();
       const action = b.action;
+      const reasonOf = (): string => {
+        const r = b.reason;
+        if (r === undefined || r === null) return "";
+        if (typeof r !== "string" || r.length > 300) throw bad("invalid reason");
+        return r.trim();
+      };
+      const conv = !!item.conversation;
       switch (action) {
-        case "done": return json(store.update("item", item.id, { state: "done", closedAt: new Date().toISOString() }));
-        case "stopWaiting": return json(store.update("item", item.id, { state: "done", closedAt: new Date().toISOString() }));
+        case "notMine": {
+          if (!conv) throw bad("item is not a conversation");
+          return json(conversations.notMine(item, reasonOf()));
+        }
+        case "undoAuto": {
+          if (!conv) throw bad("item is not a conversation");
+          return json(conversations.undoAuto(item, reasonOf()));
+        }
+        case "done":
+        case "stopWaiting": {
+          const patch = { state: "done" as const, closedAt: new Date().toISOString() };
+          return json(conv ? conversations.decide(item, "done", patch) : store.update("item", item.id, patch));
+        }
         case "keepWaiting": {
           if (!item.followUp) throw bad("item is not a follow-up");
           const dueAt = addBusinessHours(new Date(), engine.followUpHours(item.spaceId)).toISOString();
           return json(store.update("item", item.id, { state: "waiting", snoozedUntil: null, closedAt: null, followUp: { ...item.followUp, status: "esperando", dueAt } }));
         }
-        case "reopen": return json(store.update("item", item.id, { state: "open", snoozedUntil: null, closedAt: null }));
+        case "reopen": {
+          const patch = { state: "open" as const, snoozedUntil: null, closedAt: null };
+          return json(conv ? conversations.decide(item, "reopen", patch) : store.update("item", item.id, patch));
+        }
         case "snooze": {
           const until = str(b, "until", 40, true) ?? null;
           if (until !== null && Number.isNaN(Date.parse(until))) throw bad("invalid until");
@@ -890,5 +937,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics, analysis, live, startLive };
+  return { fetch, state, sync, registry, topics, analysis, live, startLive, conversations };
 }

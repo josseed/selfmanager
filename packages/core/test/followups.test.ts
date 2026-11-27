@@ -3,13 +3,14 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentAdapter } from "../src/agents/types";
-import type { AI, AiHost, Classification } from "../src/ai/types";
+import type { AI, AiHost, Classification, ConversationInput, ConversationVerdict } from "../src/ai/types";
 import { createApp } from "../src/app";
 import { addBusinessHours } from "../src/business-hours";
 import type { Cursor, MessageConnector, SentMessage } from "../src/connectors/types";
 import type { AppState } from "../src/contract";
 import { seedDemo } from "../src/demo";
-import type { Account, Item, Message } from "../src/model";
+import { refOf } from "../src/conversations";
+import type { Account, ConvRef, ConvStatus, Item, Message } from "../src/model";
 import { buildQueue, buildWaiting, reasonsFor } from "../src/queue";
 import { badgeCount } from "../src/notices";
 import { Store } from "../src/store";
@@ -57,44 +58,67 @@ const theirs = (id: string, text: string, author = "Lucas", msAgo = 1000, channe
 
 class Conn implements MessageConnector {
   info = { kind: "fake", displayName: "Slack", auth: "token" as const, fields: [], sendsAs: "you" as const };
+  /** What sentByMe / directToMe return on the next pass. */
   sent: SentMessage[] = [];
   incoming: Message[] = [];
-  answer: Message | null = null;
-  answerCalls = 0;
-  answerFails = false;
+  /** Everything said so far, whoever said it: what conversation() reads. */
+  log: Message[] = [];
+  convFails = false;
   posted: string[] = [];
+  /** You write something: the feed (search by sender) and the conversation both see it. */
+  own(...ms: SentMessage[]) {
+    this.sent = ms;
+    this.log.push(...ms.map(({ kind: _k, who: _w, ...m }) => ({ ...m, mine: true })));
+  }
+  /** Someone else writes to you. */
+  say(...ms: Message[]) {
+    this.incoming = ms;
+    this.log.push(...ms);
+  }
   async connect(): Promise<Account> { throw new Error("no"); }
   async disconnect() {}
   async listPlaces() { return []; }
   async fetchNew(_a: Account, _p: unknown, _s: Cursor) { return { messages: [], cursor: { value: null } }; }
   async directToMe(_a: Account, _s: Cursor) { return { messages: this.incoming, cursor: { value: "d" } }; }
   async sentByMe(_a: Account, since: Cursor) { return { messages: this.sent, cursor: { value: `s${this.sent.length}-${since.value}` } }; }
-  async answers(_a: Account, _m: Message) {
-    this.answerCalls++;
-    if (this.answerFails) throw new Error("boom");
-    return this.answer;
+  async conversation(a: Account, ref: ConvRef, limit: number) {
+    if (this.convFails) throw new Error("boom");
+    return this.log
+      .filter((m) => refOf(a, m).key === ref.key)
+      .sort((x, y) => Date.parse(x.at) - Date.parse(y.at))
+      .slice(-limit);
   }
   async thread(_a: Account, m: Message) { return [m]; }
   async sendReply(_a: Account, m: Message, text: string): Promise<Message> {
     this.posted.push(text);
-    return { ...m, id: "a1:D1:sent1", author: "yo", text, at: new Date().toISOString(), threadKey: m.threadKey };
+    const sent = { ...m, id: `a1:D1:sent${this.posted.length}`, author: "yo", text, at: new Date().toISOString(), threadKey: m.threadKey };
+    this.log.push({ ...sent, mine: true });
+    return sent;
   }
 }
 
+/** Scripted by convention: your last message with "?" leaves you waiting; an answer to a wait is for you again. */
 class FakeAI implements AI {
-  async analyze(): Promise<never[]> {
-    return [];
-  }
   ok = true;
   fail = false;
   seen: string[] = [];
+  calls = 0;
+  async analyze(_p: string, _c: unknown, inputs: ConversationInput[], me: string): Promise<ConversationVerdict[]> {
+    if (this.fail) throw new Error("ia caída");
+    this.calls++;
+    this.seen.push(me);
+    return inputs.map((c) => {
+      const last = c.messages[c.messages.length - 1];
+      const status: ConvStatus = last.mine
+        ? (last.text.includes("?") ? "esperas" : "resuelto")
+        : c.previous?.status === "esperas" || last.text.includes("?") ? "te_toca" : "info";
+      const who = [...new Set(c.messages.filter((m) => !m.mine).map((m) => m.author))].join(", ") || "Lucas";
+      return { id: c.id, status, title: `T: ${last.text}`, why: "porque sí", who, asksSomething: !last.mine && last.text.includes("?") };
+    });
+  }
   async ready() { return this.ok; }
   async classify(): Promise<Classification[]> { return []; }
-  async summarize(messages: Message[], me: string) {
-    if (this.fail) throw new Error("ia caída");
-    this.seen.push(me);
-    return messages.map((m) => ({ messageId: m.id, title: `T: ${m.text}`, asksSomething: m.text.includes("?") }));
-  }
+  async summarize() { return []; }
   async draft() { return "x"; }
   async agentPrompt() { return "x"; }
   async brief() { return ""; }
@@ -117,8 +141,13 @@ const call = async (method: string, path: string, body?: unknown) => {
   return { status: res.status, body: (await res.json()) as any };
 };
 const getState = async () => (await call("GET", "/state")).body as AppState;
-const items = () => store.list("item", "sp1").filter((i) => i.origin === "outgoing");
-const settle = () => new Promise((r) => setTimeout(r, 30));
+/** Conversation items (the engine's only product). */
+const items = () => store.list("item", "sp1").filter((i) => i.conversation);
+/** One scheduled pass plus the conversation worker (quiet time is 0 in these tests). */
+const tick = async () => {
+  await app.sync.tick();
+  await app.conversations.drain();
+};
 
 beforeEach(() => {
   store = new Store(mkdtempSync(join(tmpdir(), "sm-fu-")));
@@ -133,106 +162,115 @@ beforeEach(() => {
   store.put("space", { id: "sp2", name: "B", letter: "B", color: "#222222", order: 1 });
   store.put("account", acct);
   store.setSetting("activeSpace", "sp1");
-  app = createApp({ store, token: "tok", adapter: idle, connectors: [conn], ai: host });
+  app = createApp({ store, token: "tok", adapter: idle, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
 });
 
 describe("follow-ups: creation", () => {
-  test("only messages that ask something create a waiting item, with the contract fields", async () => {
-    conn.sent = [mine("1.1", "Lucas, ¿revisas el PR de SISE?"), mine("1.2", "gracias"), mine("1.3", "¿alguien sabe?", "Javier, Ana", "mpim", HOUR, "G1")];
-    await app.sync.tick();
+  test("a conversation where you asked something becomes one waiting item, with the contract fields", async () => {
+    conn.own(mine("1.1", "Lucas, ¿revisas el PR de SISE?"), mine("1.2", "gracias", "Ana", "dm", HOUR, "D3"), mine("1.3", "¿alguien sabe?", "Javier, Ana", "mpim", HOUR, "G1"));
+    await tick();
+    // "gracias" alone (nobody else wrote) is closed with nothing to show.
     const out = items();
     expect(out.map((i) => i.title).sort()).toEqual(["T: Lucas, ¿revisas el PR de SISE?", "T: ¿alguien sabe?"]);
-    const dm = out.find((i) => i.followUp!.who === "Lucas")!;
-    expect(dm).toMatchObject({ origin: "outgoing", state: "waiting", source: "Slack · DM", asksSomething: false, url: "https://x/1.1" });
+    const dm = out.find((i) => i.followUp!.kind === "dm")!;
+    expect(dm).toMatchObject({ id: "conv-a1:D1", origin: "direct", state: "waiting", source: "Slack · DM", asksSomething: false, url: "https://x/1.1" });
     expect(dm.excerpt).toBe("Lucas, ¿revisas el PR de SISE?");
-    expect(dm.followUp).toMatchObject({ kind: "dm", status: "esperando", sentText: "Lucas, ¿revisas el PR de SISE?" });
+    expect(dm.followUp).toMatchObject({ kind: "dm", status: "esperando", sentText: "Lucas, ¿revisas el PR de SISE?", reply: null });
     expect(Date.parse(dm.followUp!.dueAt)).toBeGreaterThan(Date.parse(dm.followUp!.sentAt));
     expect(dm.message!.id).toBe("a1:D1:1.1");
+    expect(dm.conversation).toMatchObject({ status: "esperas", lastMessageId: "a1:D1:1.1" });
     expect(out.find((i) => i.followUp!.kind === "mpim")!.source).toBe("Slack · grupo");
-    expect(ai.seen.sort()).toEqual(["Javier, Ana", "Lucas"]); // recipient goes in <yo>
+    expect(ai.seen).toEqual(["yo"]); // me = the display name of your own messages
+    expect((await getState()).waiting.map((i) => i.id).sort()).toEqual(["conv-a1:D1", "conv-a1:G1"]);
   });
 
   test("dedup by message id across passes", async () => {
-    conn.sent = [mine("1.1", "¿lo revisas?")];
-    await app.sync.tick();
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?"));
+    await tick();
+    await tick();
     expect(items()).toHaveLength(1);
-    expect(ai.seen).toHaveLength(1); // second pass does not ask the AI again
+    expect(ai.calls).toBe(1); // second pass does not ask the AI again
   });
 
-  test("no AI: nothing is created and the cursor does not advance; it works once the AI is back", async () => {
+  test("no AI: nothing is created and the conversation waits; it works once the AI is back", async () => {
     ai.ok = false;
-    conn.sent = [mine("1.1", "¿lo revisas?")];
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?"));
+    await tick();
     expect(items()).toHaveLength(0);
-    expect(store.getSetting("cursor.sent.a1")).toBeNull();
+    expect((await getState()).triage.pending).toBe(1);
     ai.ok = true;
-    await app.sync.tick();
+    await app.conversations.drain({ force: true }); // normally after the 2 min backoff
     expect(items()).toHaveLength(1);
+    expect((await getState()).triage).toMatchObject({ pending: 0, error: null });
   });
 
-  test("AI failure creates nothing and retries later", async () => {
+  test("AI failure creates nothing, shows the error and retries later", async () => {
     ai.fail = true;
-    conn.sent = [mine("1.1", "¿lo revisas?")];
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?"));
+    await tick();
     expect(items()).toHaveLength(0);
+    expect((await getState()).triage).toMatchObject({ pending: 1, error: "ia caída" });
     ai.fail = false;
-    await app.sync.tick();
+    await tick();
+    expect(items()).toHaveLength(0); // still inside the backoff
+    await app.conversations.drain({ force: true });
     expect(items()).toHaveLength(1);
   });
 
   test("deadline uses the space's follow-up hours", async () => {
     expect((await call("POST", "/settings", { followUpHours: 2 })).body.followUpHours).toBe(2);
-    const m = mine("1.1", "¿lo revisas?", "Lucas", "dm", 0);
-    conn.sent = [m];
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?", "Lucas", "dm", 0));
+    await tick();
     const f = items()[0].followUp!;
     expect(Date.parse(f.dueAt)).toBe(addBusinessHours(new Date(f.sentAt), 2).getTime());
   });
 
-  test("a reply sent from Self Manager that asks something is followed; one that does not, is not", async () => {
+  test("a reply sent from Self Manager is analysed: one that asks something leaves you waiting; one that does not closes it", async () => {
     const incoming: Item = {
-      id: "msg-a1-in", spaceId: "sp1", origin: "direct", source: "Slack · DM", title: "t", excerpt: "x", url: null, waitingSince: iso(HOUR),
+      id: "conv-a1:D1", spaceId: "sp1", origin: "direct", source: "Slack · DM", title: "t", excerpt: "x", url: null, waitingSince: iso(HOUR),
       asksSomething: true, verdict: null, monitorId: null, state: "open", snoozedUntil: null, draft: null, agentRun: null,
       message: theirs("in", "hola", "Lucas"),
+      conversation: { ref: { accountId: "a1", key: "a1:D1", kind: "dm", threadKey: "D1:in", placeId: "a1:D1" }, status: "te_toca", why: "w", who: "Lucas", messages: 1, lastMessageId: "a1:D1:in", lastMessageAt: iso(HOUR), analyzedAt: iso(HOUR) },
     };
     store.put("item", incoming);
-    expect((await call("POST", "/items/msg-a1-in/reply", { text: "Listo, ¿lo ves tú?" })).status).toBe(200);
-    await settle();
-    const out = items();
-    expect(out).toHaveLength(1);
-    expect(out[0]).toMatchObject({ id: "out-a1:D1:sent1", state: "waiting" });
-    expect(out[0].followUp).toMatchObject({ kind: "dm", who: "Lucas", sentText: "Listo, ¿lo ves tú?" });
-    store.put("item", { ...incoming, id: "msg-a1-in2", repliedAt: null, state: "open" });
-    store.delete("item", "out-a1:D1:sent1");
-    await call("POST", "/items/msg-a1-in2/reply", { text: "gracias" });
-    await settle();
-    expect(items()).toHaveLength(0);
+    conn.log.push(incoming.message!);
+    expect((await call("POST", "/items/conv-a1:D1/reply", { text: "Listo, ¿lo ves tú?" })).status).toBe(200);
+    await app.conversations.drain();
+    expect(store.get("item", "conv-a1:D1")).toMatchObject({ state: "waiting", conversation: { status: "esperas" } });
+    expect(store.get("item", "conv-a1:D1")!.followUp).toMatchObject({ kind: "dm", who: "Lucas", sentText: "Listo, ¿lo ves tú?" });
+
+    const other: Item = { ...incoming, id: "conv-a1:D2", repliedAt: null, state: "open", message: theirs("in2", "hola", "Ana", HOUR, "D2"), conversation: { ...incoming.conversation!, ref: { ...incoming.conversation!.ref, key: "a1:D2", placeId: "a1:D2", threadKey: "D2:in2" }, lastMessageId: "a1:D2:in2" } };
+    store.put("item", other);
+    conn.log.push(other.message!);
+    await call("POST", "/items/conv-a1:D2/reply", { text: "gracias" });
+    await app.conversations.drain();
+    expect(store.get("item", "conv-a1:D2")).toMatchObject({ state: "done", conversation: { status: "resuelto" } });
     expect(conn.posted).toEqual(["Listo, ¿lo ves tú?", "gracias"]);
   });
 
   test("never sends anything by itself", async () => {
-    conn.sent = [mine("1.1", "¿lo revisas?")];
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?"));
+    await tick();
     expect(conn.posted).toEqual([]);
   });
 });
 
 describe("follow-ups: answers and deadlines", () => {
   const withWaiting = async () => {
-    conn.sent = [mine("1.1", "¿lo revisas?", "Lucas", "dm", 2 * HOUR)];
-    await app.sync.tick();
+    conn.own(mine("1.1", "¿lo revisas?", "Lucas", "dm", 2 * HOUR));
+    await tick();
     conn.sent = [];
   };
 
-  test("an answer found by the connector turns it into respondio with a notice", async () => {
+  test("an answer found by the refresh pass turns it into te_toca with respondio and a notice", async () => {
     await withWaiting();
-    conn.answer = theirs("2.2", "Sí, ya lo vi", "Lucas", 1000);
-    await app.sync.tick();
+    const answer = theirs("2.2", "Sí, ya lo vi", "Lucas", 1000);
+    conn.log.push(answer); // nobody told us: only the refresh pass can see it
+    await tick();
     const it = items()[0];
     expect(it.state).toBe("open");
     expect(it.followUp).toMatchObject({ status: "respondio", reply: { id: "a1:D1:2.2" } });
-    expect(it.waitingSince).toBe(conn.answer.at);
+    expect(it.waitingSince).toBe(answer.at);
     const s = await getState();
     expect(s.notices.map((n) => n.title)).toContain("Lucas respondió");
     expect(s.queue.map((q) => q.item.id)).toContain(it.id);
@@ -241,24 +279,24 @@ describe("follow-ups: answers and deadlines", () => {
 
   test("no answer and not due: stays waiting; past due: vencido (back in the queue) with a notice", async () => {
     await withWaiting();
-    await app.sync.tick();
+    await tick();
     expect(items()[0].state).toBe("waiting");
-    expect(conn.answerCalls).toBeGreaterThan(0);
+    expect(ai.calls).toBe(1); // nothing changed: no new analysis
     const it = items()[0];
     store.update("item", it.id, { followUp: { ...it.followUp!, dueAt: iso(HOUR) } });
-    await app.sync.tick();
+    await tick();
     const late = items()[0];
     expect(late.state).toBe("open");
     expect(late.followUp!.status).toBe("vencido");
     expect((await getState()).notices.map((n) => n.title)).toContain("Sin respuesta de Lucas");
   });
 
-  test("overdue is flagged even when the connector fails or cannot check answers", async () => {
+  test("overdue is flagged even when the connector fails", async () => {
     await withWaiting();
-    conn.answerFails = true;
+    conn.convFails = true;
     const it = items()[0];
     store.update("item", it.id, { followUp: { ...it.followUp!, dueAt: iso(HOUR) } });
-    await app.sync.tick();
+    await tick();
     expect(items()[0].followUp!.status).toBe("vencido");
   });
 
@@ -266,40 +304,37 @@ describe("follow-ups: answers and deadlines", () => {
     await withWaiting();
     const it = items()[0];
     store.update("item", it.id, { state: "open", followUp: { ...it.followUp!, status: "vencido", dueAt: iso(HOUR) } });
-    conn.answer = theirs("2.2", "perdón, sí", "Lucas", 1000);
-    await app.sync.tick();
+    conn.log.push(theirs("2.2", "perdón, sí", "Lucas", 1000));
+    await tick();
     expect(items()[0].followUp!.status).toBe("respondio");
   });
 
-  test("an incoming DM from the same conversation updates the follow-up instead of creating a direct item", async () => {
+  test("an incoming DM of the same conversation updates the same item instead of creating a second one", async () => {
     await withWaiting();
-    conn.incoming = [theirs("3.3", "Sí, ya lo vi", "Lucas", 1000)];
-    await app.sync.tick();
-    const all = store.list("item", "sp1");
-    expect(all.filter((i) => i.origin === "direct")).toHaveLength(0);
-    expect(items()[0].followUp).toMatchObject({ status: "respondio", reply: { id: "a1:D1:3.3" } });
-    expect(ai.seen.filter((w) => w === "UME" || w === "ws")).toHaveLength(0); // not summarized as a new direct item
-    // the same message coming again through answers() is not duplicated either
-    conn.incoming = [];
-    conn.answer = theirs("3.3", "Sí, ya lo vi", "Lucas", 1000);
-    await app.sync.tick();
-    expect(store.list("item", "sp1").filter((i) => i.origin === "direct")).toHaveLength(0);
+    conn.say(theirs("3.3", "Sí, ya lo vi", "Lucas", 1000));
+    await tick();
+    expect(store.list("item", "sp1")).toHaveLength(1);
+    expect(items()[0]).toMatchObject({ id: "conv-a1:D1", state: "open", followUp: { status: "respondio", reply: { id: "a1:D1:3.3" } } });
+    // the same message coming again (flaky connector, or the refresh pass) is not analysed twice
+    const calls = ai.calls;
+    await tick();
+    expect(ai.calls).toBe(calls);
   });
 
-  test("an incoming message from another conversation stays a normal direct item", async () => {
+  test("an incoming message from another conversation is its own item", async () => {
     await withWaiting();
-    conn.incoming = [theirs("4.4", "hola", "Ana", 1000, "D2")];
-    await app.sync.tick();
-    expect(store.list("item", "sp1").filter((i) => i.origin === "direct")).toHaveLength(1);
-    expect(items()[0].state).toBe("waiting");
+    conn.say(theirs("4.4", "¿hola?", "Ana", 1000, "D2"));
+    await tick();
+    expect(items().map((i) => i.id).sort()).toEqual(["conv-a1:D1", "conv-a1:D2"]);
+    expect(store.get("item", "conv-a1:D1")!.state).toBe("waiting");
+    expect(store.get("item", "conv-a1:D2")!.state).toBe("open");
   });
 
-  test("an incoming message older than my message does not count as an answer", async () => {
+  test("a message older than yours does not count as an answer", async () => {
     await withWaiting();
-    conn.incoming = [theirs("0.1", "antes", "Lucas", 5 * HOUR)];
-    await app.sync.tick();
-    expect(items()[0].state).toBe("waiting");
-    expect(store.list("item", "sp1").filter((i) => i.origin === "direct")).toHaveLength(1);
+    conn.say(theirs("0.1", "antes", "Lucas", 5 * HOUR));
+    await tick();
+    expect(items()[0].state).toBe("waiting"); // your question is still the last word
   });
 });
 
@@ -328,14 +363,18 @@ describe("follow-ups: actions and settings", () => {
     expect((await call("POST", "/items/o1", { action: "keepWaiting" })).status).toBe(200);
   });
 
-  test("keepWaiting after an answer only looks for answers after that one", async () => {
+  test("keepWaiting after an answer: the already-seen answer does not reopen it", async () => {
     const reply = theirs("2.2", "ok", "Lucas", HOUR);
-    put({ followUp: { kind: "dm", who: "Lucas", sentText: "x", sentAt: iso(5 * HOUR), dueAt: iso(-HOUR), status: "respondio", reply } });
-    await call("POST", "/items/o1", { action: "keepWaiting" });
-    conn.incoming = [reply]; // the already-seen answer must not reopen it
-    await app.sync.tick();
-    expect(store.get("item", "o1")!.state).toBe("waiting");
-    expect(store.list("item", "sp1").filter((i) => i.origin === "direct")).toHaveLength(0);
+    put({
+      id: "conv-a1:D1", origin: "direct", message: reply,
+      followUp: { kind: "dm", who: "Lucas", sentText: "x", sentAt: iso(5 * HOUR), dueAt: iso(-HOUR), status: "respondio", reply },
+      conversation: { ref: { accountId: "a1", key: "a1:D1", kind: "dm", threadKey: reply.threadKey, placeId: "a1:D1" }, status: "te_toca", why: "w", who: "Lucas", messages: 2, lastMessageId: reply.id, lastMessageAt: reply.at, analyzedAt: iso(HOUR) },
+    });
+    await call("POST", "/items/conv-a1:D1", { action: "keepWaiting" });
+    conn.say(reply); // the same answer arrives again
+    await tick();
+    expect(store.get("item", "conv-a1:D1")!.state).toBe("waiting");
+    expect(ai.calls).toBe(0);
   });
 
   test("keepWaiting on a normal item is rejected", async () => {

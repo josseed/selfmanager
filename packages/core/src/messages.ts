@@ -1,12 +1,13 @@
-// Message engine: pulls new messages from every account of every space, turns them into
-// items ("direct" for DMs/mentions, "monitor" for watched places) and keeps cursors.
+// Message engine: pulls new messages from every account of every space and keeps cursors. Since
+// Wave 8 it no longer makes items itself: every message only "touches" its conversation
+// (conversations.ts), which the AI analyses as a whole after a quiet period.
 // It only READS from connectors. Sending lives in the POST /items/:id/reply route (app.ts).
-import type { AI, Classification } from "./ai/types";
-import { addBusinessHours } from "./business-hours";
+import type { AI } from "./ai/types";
 import type { ConnectorRegistry } from "./connectors/registry";
 import { plainText } from "./connectors/slack-text";
-import type { Cursor, MessageConnector, SentMessage } from "./connectors/types";
-import type { Account, FollowUp, Item, Message, Monitor, Place, Verdict } from "./model";
+import type { Cursor, MessageConnector } from "./connectors/types";
+import { ConversationEngine, type ConvOptions } from "./conversations";
+import type { Account, Item, Message, Monitor, Place } from "./model";
 import type { Notices } from "./notices";
 import type { Store } from "./store";
 
@@ -19,8 +20,6 @@ const sentKey = (accountId: string) => `cursor.sent.${accountId}`;
 export const accountCursorKeys = (accountId: string) => [directKey(accountId), sentKey(accountId)];
 
 export const DEFAULT_FOLLOW_UP_HOURS = 24;
-const FOLLOW_UP_CHECK_CAP = 25; // answers() calls per account and pass
-export const followUpItemId = (messageId: string) => `out-${messageId}`;
 
 function loadCursor(store: Store, key: string): Cursor {
   const raw = store.getSetting(key);
@@ -37,16 +36,9 @@ const saveCursor = (store: Store, key: string, c: Cursor) => store.setSetting(ke
 
 // ---- Helpers ---------------------------------------------------------------------------------
 
-export const messageItemId = (accountId: string, messageId: string) => `msg-${accountId}-${messageId}`;
-
 const excerptOf = (text: string) => {
   const t = plainText(text);
   return t.length > 400 ? `${t.slice(0, 397)}...` : t;
-};
-
-const firstLine = (text: string) => {
-  const line = plainText(text).split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "(sin texto)";
-  return line.length > 120 ? `${line.slice(0, 117)}...` : line;
 };
 
 const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -60,6 +52,8 @@ export interface EngineOptions {
   interval?: number;
   /** Where to record notices for new items that should interrupt the user. */
   notices?: Notices;
+  /** Tuning of the conversation worker (tests). */
+  conversations?: Pick<ConvOptions, "quietMs" | "capMs" | "tickMs" | "retryMs" | "now">;
 }
 
 export class MessageEngine {
@@ -67,7 +61,14 @@ export class MessageEngine {
   private last = 0;
   private lastLogged = "";
 
-  constructor(private o: EngineOptions) {}
+  readonly conversations: ConversationEngine;
+
+  constructor(private o: EngineOptions) {
+    this.conversations = new ConversationEngine({
+      store: o.store, registry: o.registry, ai: o.ai, notices: o.notices,
+      followUpHours: (spaceId) => this.followUpHours(spaceId), ...o.conversations,
+    });
+  }
 
   /** Runs a pass when forced or when `interval` elapsed. Never throws. */
   maybeRun(force: boolean): Promise<void> {
@@ -90,6 +91,7 @@ export class MessageEngine {
   private async run() {
     const { store, registry } = this.o;
     if (store.getSetting("demo") === "1") return; // demo data never touches connectors or AI
+    this.conversations.migrate();
     for (const account of store.list("account")) {
       await this.migrateText(registry.get(account.kind), account);
       let error: string | null = null;
@@ -99,15 +101,13 @@ export class MessageEngine {
       } else {
         const steps: (() => Promise<void>)[] = [() => this.direct(connector, account)];
         if (connector.sentByMe) steps.push(() => this.outgoing(connector, account));
-        if (this.followUps(account.spaceId).some((i) => i.message!.accountId === account.id)) {
-          steps.push(() => this.checkFollowUps(connector, account));
-        }
         for (const m of store.list("monitor", account.spaceId)) {
           const places = m.placeIds
             .map((id) => store.get("place", id))
             .filter((p): p is Place => p !== null && p.accountId === account.id);
           if (places.length) steps.push(() => this.monitor(connector, account, m, places));
         }
+        steps.push(() => this.conversations.refresh(account, connector));
         // One failing step never stops the others; the first error is shown on the account.
         for (const step of steps) {
           try {
@@ -121,6 +121,7 @@ export class MessageEngine {
       const cur = store.get("account", account.id);
       if (cur && (cur.error ?? null) !== error) store.update("account", account.id, { error });
     }
+    this.conversations.checkOverdue();
   }
 
   /** Items stored with unlabeled tokens (<@U…>, <#C…>, <!subteam^…>) get their labels filled (idempotent). */
@@ -142,64 +143,39 @@ export class MessageEngine {
     }
   }
 
-  private fresh(account: Account, msgs: Message[]): Message[] {
-    const seen = new Set<string>();
-    return msgs.filter((m) => {
-      if (seen.has(m.id) || this.o.store.get("item", messageItemId(account.id, m.id))) return false;
-      seen.add(m.id);
-      return true;
-    });
-  }
-
   private async direct(connector: MessageConnector, account: Account) {
     const { store } = this.o;
     const key = directKey(account.id);
     const res = await connector.directToMe(account, loadCursor(store, key));
-    await this.ingestDirect(connector, account, res.messages);
+    this.ingestDirect(account, res.messages);
     saveCursor(store, key, res.cursor);
   }
 
   private liveChain: Promise<void> = Promise.resolve();
 
   /**
-   * Real-time entry point (Slack Socket Mode): the same pipeline as directToMe results
-   * (dedup by id, AI summary, items, notices) without touching cursors. Calls are
-   * serialized and never throw.
+   * Real-time entry point (Slack Socket Mode): the same pipeline as directToMe results (the
+   * messages touch their conversations) without touching cursors. Calls are serialized and never throw.
    */
   ingest(account: Account, messages: Message[], origin: "direct"): Promise<void> {
     void origin;
     const run = async () => {
       const connector = this.o.registry.get(account.kind);
       if (!connector || this.o.store.getSetting("demo") === "1" || !this.o.store.get("account", account.id)) return;
-      await this.ingestDirect(connector, account, messages);
+      this.ingestDirect(account, messages);
     };
     this.liveChain = this.liveChain.then(run).catch((e) => this.log(`${account.kind}/${account.id}: ${errMsg(e)}`));
     return this.liveChain;
   }
 
-  private async ingestDirect(connector: MessageConnector, account: Account, all: Message[]) {
-    const { store } = this.o;
-    // An incoming message that answers a follow-up updates that item instead of becoming a second one.
-    const msgs = this.fresh(account, all).filter((m) => !this.absorbAnswer(account, m));
-    const me = account.me ?? account.name;
-    const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
-    let sums = new Map<string, Omit<Classification, "verdict">>();
-    if (ai) {
-      try {
-        sums = new Map((await ai.summarize(msgs, me)).map((s) => [s.messageId, s]));
-      } catch (e) {
-        this.log(`IA: ${errMsg(e)}`);
-      }
-    }
-    for (const m of msgs) {
-      if (store.get("item", messageItemId(account.id, m.id))) continue; // another path stored it meanwhile
-      const s = sums.get(m.id);
-      const it = store.put("item", this.item(connector, account, m, {
-        origin: "direct", title: s?.title || firstLine(m.text), asksSomething: s?.asksSomething ?? false,
-        verdict: null, monitorId: null, state: "open",
-      }));
-      if (it.asksSomething) this.o.notices?.add(it, "new", it.source, it.title);
-    }
+  private ingestDirect(account: Account, msgs: Message[]) {
+    for (const m of msgs) this.conversations.touch(account, m);
+  }
+
+  /** You just wrote something (Slack live event): its conversation is analysed again right after the quiet period. */
+  touchOwn(account: Account, m: Message) {
+    if (this.o.store.getSetting("demo") === "1") return;
+    this.conversations.touch(account, { ...m, mine: true });
   }
 
   // ---- Wave 7: waiting on others ------------------------------------------------------------
@@ -213,187 +189,35 @@ export class MessageEngine {
     this.o.store.setSetting(`followUpHours.${spaceId}`, String(hours));
   }
 
-  /** Same DM/group or same thread as the follow-up's own message. */
-  private sameConversation(f: Item, m: Message): boolean {
-    const mine = f.message;
-    if (!mine || mine.accountId !== m.accountId) return false;
-    return f.followUp?.kind === "thread" ? mine.threadKey === m.threadKey : !!mine.placeId && mine.placeId === m.placeId;
-  }
-
-  private followUps(spaceId: string): Item[] {
-    return this.o.store.list("item", spaceId).filter((i) => i.origin === "outgoing" && !!i.followUp && !!i.message);
-  }
-
-  /** True when `m` answers a follow-up (the item is updated), or was already recorded as its answer. */
-  private absorbAnswer(account: Account, m: Message): boolean {
-    for (const it of this.followUps(account.spaceId)) {
-      const f = it.followUp!;
-      if (f.reply?.id === m.id) return true;
-      const live = it.state === "waiting" || (it.state === "open" && f.status === "vencido");
-      const after = Date.parse(f.reply?.at ?? f.sentAt);
-      if (live && this.sameConversation(it, m) && Date.parse(m.at) > after) {
-        this.markAnswered(it, m);
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private markAnswered(it: Item, reply: Message) {
-    const next = this.o.store.update("item", it.id, {
-      state: "open", snoozedUntil: null, waitingSince: Number.isNaN(Date.parse(reply.at)) ? new Date().toISOString() : reply.at,
-      followUp: { ...it.followUp!, status: "respondio", reply },
-    });
-    if (next) this.o.notices?.add(next, `answered-${reply.id}`, `${it.followUp!.who} respondió`, it.title);
-  }
-
-  /** Your own messages: those that ask something become "waiting" items. The cursor only moves when the AI could look at them. */
-  private ownTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-  /**
-   * You just sent something (Slack live event): run the follow-up pass for that account soon,
-   * after Slack's search index catches up (sentByMe uses search). Debounced per account.
-   */
-  ownMessageSoon(account: Account, delayMs = 20_000) {
-    clearTimeout(this.ownTimers.get(account.id));
-    this.ownTimers.set(account.id, setTimeout(() => {
-      this.ownTimers.delete(account.id);
-      const connector = this.o.registry.get(account.kind);
-      const current = this.o.store.get("account", account.id);
-      if (!connector || !current || this.o.store.getSetting("demo") === "1") return;
-      void this.outgoing(connector, current).catch((e) => this.log(`${account.kind}/${account.id}: ${errMsg(e)}`));
-    }, delayMs));
-  }
-
+  /** Your own messages (search by sender): their conversations are analysed again (you may be waiting on someone now). */
   private async outgoing(connector: MessageConnector, account: Account) {
     const { store } = this.o;
     if (!connector.sentByMe) return;
     const key = sentKey(account.id);
     const res = await connector.sentByMe(account, loadCursor(store, key));
-    const msgs = res.messages.filter((m) => !store.get("item", followUpItemId(m.id)));
-    if (msgs.length) {
-      const ai = await this.o.ai(account.spaceId);
-      if (!ai) return; // no AI: do not guess, try again when it is ready
-      if (!(await this.createFollowUps(connector, account, ai, msgs))) return;
+    for (const sent of res.messages) {
+      const { kind, who, ...m } = sent;
+      void kind;
+      void who;
+      this.conversations.touch(account, { ...m, mine: true });
     }
     saveCursor(store, key, res.cursor);
   }
 
-  /** A reply sent from Self Manager: follow it when it asks something. */
-  async trackReply(account: Account, to: Item, sent: Message) {
-    const connector = this.o.registry.get(account.kind);
-    const ai = await this.o.ai(to.spaceId);
-    if (!connector || !ai || this.o.store.get("item", followUpItemId(sent.id))) return;
-    const f = to.origin === "outgoing" ? to.followUp : null;
-    const kind: SentMessage["kind"] = f?.kind ?? (to.message?.where === "DM" ? "dm" : to.message?.where === "grupo" ? "mpim" : "thread");
-    const who = f?.who ?? to.message?.author ?? "?";
-    await this.createFollowUps(connector, account, ai, [{ ...sent, kind, who }]);
-  }
-
-  /** Asks the AI which of your messages ask something and creates the waiting items. False when the AI failed. */
-  private async createFollowUps(connector: MessageConnector, account: Account, ai: AI, msgs: SentMessage[]): Promise<boolean> {
-    const { store } = this.o;
-    const byWho = new Map<string, SentMessage[]>();
-    for (const m of msgs) byWho.set(m.who, [...(byWho.get(m.who) ?? []), m]);
-    const hours = this.followUpHours(account.spaceId);
-    for (const [who, group] of byWho) {
-      let sums: Map<string, Omit<Classification, "verdict">>;
-      try {
-        // The summarizer reads "who asks <yo> something": the recipient goes in <yo>, so asksSomething means "my message asks them".
-        sums = new Map((await ai.summarize(group.map((m) => ({ ...m, author: "Yo" })), who)).map((s) => [s.messageId, s]));
-      } catch (e) {
-        this.log(`IA: ${errMsg(e)}`);
-        return false;
-      }
-      for (const sent of group) {
-        const id = followUpItemId(sent.id);
-        const s = sums.get(sent.id);
-        if (!s?.asksSomething || store.get("item", id)) continue;
-        const { kind, who: to, ...message } = sent;
-        const at = Number.isNaN(Date.parse(sent.at)) ? new Date() : new Date(sent.at);
-        const followUp: FollowUp = { kind, who: to, sentText: sent.text, sentAt: at.toISOString(), dueAt: addBusinessHours(at, hours).toISOString(), status: "esperando", reply: null };
-        const base = this.item(connector, account, message, {
-          origin: "outgoing", title: s.title || firstLine(sent.text), asksSomething: false, verdict: null, monitorId: null, state: "waiting",
-        });
-        store.put("item", { ...base, id, waitingSince: at.toISOString(), followUp });
-      }
-    }
-    return true;
-  }
-
-  /** Looks for answers to the waiting questions and flags the ones past their deadline. */
-  private async checkFollowUps(connector: MessageConnector, account: Account) {
-    const { store } = this.o;
-    const now = Date.now();
-    const mine = this.followUps(account.spaceId)
-      .filter((i) => i.message!.accountId === account.id && (i.state === "waiting" || (i.state === "open" && i.followUp!.status === "vencido")))
-      .sort((a, b) => Date.parse(a.followUp!.sentAt) - Date.parse(b.followUp!.sentAt));
-    let calls = 0;
-    let stop = false;
-    for (const it of mine) {
-      const f = it.followUp!;
-      if (connector.answers && !stop && calls < FOLLOW_UP_CHECK_CAP) {
-        calls++;
-        try {
-          const reply = await connector.answers(account, f.reply ?? it.message!);
-          if (reply) {
-            this.markAnswered(it, reply);
-            continue;
-          }
-        } catch (e) {
-          this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
-          stop = true; // do not hammer a failing or rate-limited API
-        }
-      }
-      if (it.state === "waiting" && f.status === "esperando" && now > Date.parse(f.dueAt)) {
-        const next = store.update("item", it.id, { state: "open", snoozedUntil: null, waitingSince: f.dueAt, followUp: { ...f, status: "vencido" } });
-        if (next) this.o.notices?.add(next, `overdue-${f.dueAt}`, `Sin respuesta de ${f.who}`, it.title);
-      }
-    }
+  /** A reply sent from Self Manager: its conversation is analysed again (it may leave you waiting on someone). */
+  trackReply(account: Account, to: Item, sent: Message) {
+    const o = to.message;
+    this.conversations.touch(account, {
+      ...sent, mine: true,
+      placeId: sent.placeId ?? o?.placeId ?? null, threadKey: sent.threadKey || o?.threadKey || "", where: sent.where ?? o?.where,
+    });
   }
 
   private async monitor(connector: MessageConnector, account: Account, mon: Monitor, places: Place[]) {
     const { store } = this.o;
     const key = monitorKey(mon.id, account.id);
     const res = await connector.fetchNew(account, places, loadCursor(store, key));
-    const msgs = this.fresh(account, res.messages);
-    const me = account.me ?? account.name;
-    const ai = msgs.length ? await this.o.ai(account.spaceId) : null;
-    let cls = new Map<string, Classification>();
-    if (ai) {
-      try {
-        cls = new Map((await ai.classify(mon, msgs, me)).map((c) => [c.messageId, c]));
-      } catch (e) {
-        this.log(`IA: ${errMsg(e)}`);
-      }
-    }
-    for (const m of msgs) {
-      const c = cls.get(m.id);
-      const verdict: Verdict = c?.verdict ?? "doubt";
-      const it = store.put("item", this.item(connector, account, m, {
-        origin: "monitor", title: c?.title || firstLine(m.text), asksSomething: c?.asksSomething ?? false,
-        verdict, monitorId: mon.id,
-        // "info" and "resolved" stay visible in the monitor but never clutter Ahora.
-        state: verdict === "info" || verdict === "resolved" ? "done" : "open",
-      }));
-      if (verdict === "work" && mon.notify) this.o.notices?.add(it, "new", `${mon.name} · ${it.source}`, it.title);
-    }
+    for (const m of res.messages) this.conversations.touch(account, m, { monitorId: mon.id });
     saveCursor(store, key, res.cursor);
-  }
-
-  private item(
-    connector: MessageConnector,
-    account: Account,
-    m: Message,
-    f: Pick<Item, "origin" | "title" | "asksSomething" | "verdict" | "monitorId" | "state">,
-  ): Item {
-    const place = m.placeId ? this.o.store.get("place", m.placeId) : null;
-    return {
-      id: messageItemId(account.id, m.id), spaceId: account.spaceId,
-      source: `${connector.info.displayName} · ${m.where ?? place?.name ?? account.name}`,
-      excerpt: excerptOf(m.text), url: m.url || null,
-      waitingSince: Number.isNaN(Date.parse(m.at)) ? new Date().toISOString() : m.at,
-      snoozedUntil: null, draft: null, agentRun: null, message: m, repliedAt: null, ...f,
-    };
   }
 }

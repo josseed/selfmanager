@@ -18,7 +18,7 @@ export function reasonsFor(item: Item, now: Date): Reason[] {
   const hours = (now.getTime() - Date.parse(item.waitingSince)) / 3_600_000;
   if (hours >= 1) r.push({ label: `Esperando hace ${hours < 24 ? Math.floor(hours) + " h" : Math.floor(hours / 24) + " d"}`, weight: Math.min(20, Math.round(hours)), tone: "info" });
   if (item.agentRun?.status === "working") r.push({ label: "En T3", weight: -30, tone: "info" });
-  const f = item.origin === "outgoing" ? item.followUp : null;
+  const f = item.origin === "outgoing" || item.conversation ? item.followUp : null;
   if (f?.status === "respondio") r.push({ label: `${f.who} respondió`, weight: 80, tone: "ok" });
   if (f?.status === "vencido") {
     const h = (now.getTime() - Date.parse(f.sentAt)) / 3_600_000;
@@ -29,10 +29,10 @@ export function reasonsFor(item: Item, now: Date): Reason[] {
 
 /** Waiting on someone else: your sent questions and T3 runs still working. They live in "Esperando a otros", not in Ahora. */
 export const isWaiting = (item: Item): boolean =>
-  item.state !== "done" && (item.state === "waiting" || item.agentRun?.status === "working");
+  !item.supersededBy && item.state !== "done" && (item.state === "waiting" || item.agentRun?.status === "working");
 
 export function isVisible(item: Item, now: Date): boolean {
-  if (item.state === "done" || isWaiting(item)) return false;
+  if (item.supersededBy || item.state === "done" || isWaiting(item)) return false;
   if (item.state === "snoozed" && item.snoozedUntil && Date.parse(item.snoozedUntil) > now.getTime()) return false;
   if (item.origin === "monitor" && (item.verdict === "info" || item.verdict === "resolved")) return false;
   return true;
@@ -69,7 +69,7 @@ export function buildWaiting(items: Item[]): Item[] {
 export function buildSnoozed(items: Item[], now = new Date()): Item[] {
   const until = (i: Item) => (i.snoozedUntil ? Date.parse(i.snoozedUntil) : Infinity);
   return items
-    .filter((i) => i.state === "snoozed" && (!i.snoozedUntil || Date.parse(i.snoozedUntil) > now.getTime()))
+    .filter((i) => !i.supersededBy && i.state === "snoozed" && (!i.snoozedUntil || Date.parse(i.snoozedUntil) > now.getTime()))
     .sort((a, b) => {
       const x = until(a), y = until(b);
       return x === y ? a.id.localeCompare(b.id) : x < y ? -1 : 1;
@@ -80,7 +80,9 @@ export function buildSnoozed(items: Item[], now = new Date()): Item[] {
 export function buildResolved(items: Item[], limit = 50): Item[] {
   const at = (i: Item) => time(i.closedAt ?? i.waitingSince);
   return items
-    .filter((i) => i.state === "done")
+    .filter((i) => i.state === "done" && !i.supersededBy)
+    // Wave 8: what the AI closed by itself has its own list ("Se ordenó solo hoy").
+    .filter((i) => !i.conversation?.autoClosed)
     // Monitor messages the AI auto-classified as info/resolved were never "done" by the user.
     .filter((i) => !(i.origin === "monitor" && (i.verdict === "info" || i.verdict === "resolved") && !i.closedAt))
     .sort((a, b) => at(b) - at(a) || a.id.localeCompare(b.id))
