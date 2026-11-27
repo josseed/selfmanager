@@ -149,7 +149,7 @@ export function App() {
         <Sidebar state={state} view={view} setView={setView} onSwitchSpace={switchSpace} openPalette={() => setPalette(true)} />
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
-          {view === "monitores" && <Monitores state={state} onState={setState} onOpenInAhora={openInAhora} />}
+          {view === "monitores" && <Monitores state={state} onState={setState} refresh={refresh} onOpenInAhora={openInAhora} />}
           {view === "agentes" && <Agentes state={state} />}
           {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>

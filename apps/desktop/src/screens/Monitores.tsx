@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ChevronRight, ExternalLink, Pencil, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion, Pencil, Plus, TriangleAlert, Trash2 } from "lucide-react";
 import { Conversation } from "@/components/Conversation";
 import { SendToT3 } from "@/components/SendToT3";
 import { openExternal } from "@/lib/open";
@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { PageHeader } from "@/components/PageHeader";
 import { Mark, Tag } from "@/components/Tag";
+import { T3Block } from "@/components/T3Block";
 
 const VERDICTS: { key: NonNullable<Item["verdict"]>; label: string; dot: string }[] = [
   { key: "work", label: "Genera trabajo", dot: "bg-urgent" },
@@ -27,7 +28,7 @@ function verdictOf(m: Item): Item["verdict"] {
   return m.verdict;
 }
 
-export function Monitores({ state, onState, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; onOpenInAhora: (id: string) => void }) {
+export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; refresh: () => void; onOpenInAhora: (id: string) => void }) {
   const [selId, setSelId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"new" | "edit" | null>(null);
   const [confirmDel, setConfirmDel] = useState(false);
@@ -112,20 +113,20 @@ export function Monitores({ state, onState, onOpenInAhora }: { state: AppState; 
               </section>
 
               <div className="grid items-start gap-5 lg:grid-cols-[1fr_300px]">
-                <section className="flex min-w-0 flex-col gap-5">
+                <section className="flex min-w-0 flex-col gap-6">
                   {sel.messages.length === 0 && <p className="text-muted-foreground">Sin mensajes por ahora.</p>}
                   {VERDICTS.map((v) => {
                     const msgs = sel.messages.filter((m) => verdictOf(m) === v.key);
                     if (msgs.length === 0) return null;
                     return (
                       <div key={v.key}>
-                        <div className="mb-1.5 flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
+                        <div className="mb-2 flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
                           <span className={cn("size-1.5 rounded-full", v.dot)} />
                           {v.label}
                           <span className="tabular-nums">{msgs.length}</span>
                         </div>
                         <div className="overflow-hidden rounded-lg border bg-card">
-                          {msgs.map((m) => <MonitorRow key={m.id} m={m} state={state} onState={onState} onOpenInAhora={onOpenInAhora} />)}
+                          {msgs.map((m) => <MonitorRow key={m.id} m={m} state={state} refresh={refresh} onOpenInAhora={onOpenInAhora} />)}
                         </div>
                       </div>
                     );
@@ -157,7 +158,16 @@ export function Monitores({ state, onState, onOpenInAhora }: { state: AppState; 
 const SOURCE_LABEL: Record<string, string> = { slack: "Abrir en Slack" };
 
 /** One monitored conversation: click to see the thread and act on it. Nothing here sends a message. */
-function MonitorRow({ m, state, onState, onOpenInAhora }: { m: Item; state: AppState; onState: (s: AppState) => void; onOpenInAhora: (id: string) => void }) {
+function RunTag({ status }: { status: NonNullable<Item["agentRun"]>["status"] }) {
+  switch (status) {
+    case "working": return <Tag tone="info" dot={false}><LoaderCircle className="size-3 animate-spin" />T3 trabajando</Tag>;
+    case "waiting": return <Tag tone="urgent" dot={false}><MessageCircleQuestion className="size-3" />T3 te pregunta</Tag>;
+    case "done": return <Tag tone="ok" dot={false}><Check className="size-3" />T3 terminó</Tag>;
+    case "failed": return <Tag tone="urgent" dot={false}><TriangleAlert className="size-3" />T3 falló</Tag>;
+  }
+}
+
+function MonitorRow({ m, state, refresh, onOpenInAhora }: { m: Item; state: AppState; refresh: () => void; onOpenInAhora: (id: string) => void }) {
   const [open, setOpen] = useState(false);
   const [t3Open, setT3Open] = useState(false);
   const [notMineOpen, setNotMineOpen] = useState(false);
@@ -167,26 +177,24 @@ function MonitorRow({ m, state, onState, onOpenInAhora }: { m: Item; state: AppS
   // Replying lives only in Ahora, which can show just the items in the pendientes queue.
   const canReply = state.queue.some((q) => q.item.id === m.id);
   const canDismiss = !!m.conversation && m.state !== "done";
-  const refresh = () => { void api.state().then(onState); };
   return (
     <article className={cn("flex flex-col border-b last:border-b-0", open && "bg-accent/25")}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex flex-col gap-1 px-3 py-2.5 text-left hover:bg-accent/40">
-        <div className="flex w-full items-center gap-2">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex flex-col gap-2 px-4 py-3.5 text-left hover:bg-accent/40">
+        <div className="flex w-full items-center gap-2.5">
           <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
           <span className="font-medium">{m.title}</span>
-          {run && <Tag tone="info">En T3</Tag>}
+          {run && <RunTag status={run.status} />}
           <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.source} · {ago(m.waitingSince)}</span>
         </div>
-        {m.conversation?.why && <div className="ml-5 border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
-        {!open && m.excerpt && <div className="ml-5 line-clamp-2 whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+        {m.conversation?.why && <div className="ml-[22px] border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
+        {!open && m.excerpt && <div className="ml-[22px] line-clamp-2 whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
       </button>
       {open && (
-        <div className="flex flex-col gap-2.5 px-3 pb-3 pl-8">
+        <div className="flex flex-col gap-3.5 pr-4 pb-4 pl-[38px]">
+          {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
           {m.message ? <Conversation itemId={m.id} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
           <div className="flex flex-wrap items-center gap-2">
-            {run
-              ? <Button size="xs" onClick={() => void openExternal(run.url)}>Abrir en T3<ExternalLink /></Button>
-              : <Button size="xs" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
+            {!run && <Button size="xs" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
             {canReply && <Button variant="outline" size="xs" onClick={() => onOpenInAhora(m.id)}>Responder</Button>}
             {original && <Button variant="ghost" size="xs" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
             {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setNotMineOpen(true)}>No es para mí…</Button>}

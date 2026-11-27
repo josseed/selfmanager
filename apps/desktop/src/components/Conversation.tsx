@@ -64,7 +64,7 @@ export function Conversation({ itemId }: { itemId: string }) {
             </button>
           )}
           {shown.map((m) => (
-            <div key={m.id} className={cn("border-b border-l-2 px-3 py-1.5 last:border-b-0", m.id === data.focusId ? "border-l-primary bg-accent/50" : "border-l-transparent")}>
+            <div key={m.id} className={cn("border-b border-l-2 px-3 py-2 last:border-b-0", m.id === data.focusId ? "border-l-primary bg-accent/50" : "border-l-transparent")}>
               <div className="flex items-baseline gap-2 text-xs">
                 <span className="font-medium text-foreground">{m.author}</span>
                 <span className="text-muted-foreground">{ago(m.at)}</span>
