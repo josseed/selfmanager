@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, Clock, ExternalLink, Sparkles, TriangleAlert } from "lucide-react";
+import { Check, Clock, ExternalLink, LoaderCircle, Sparkles, TriangleAlert } from "lucide-react";
 import { api, type AppState, type Item, type QueueEntry } from "../api";
 import { ago } from "../util";
 import { tomorrowAt9, type AhoraTab, type QueueCtl } from "@/lib/queue";
@@ -16,6 +16,8 @@ import { Input } from "@/components/ui/field";
 import { MessageText, toPlainText } from "@/components/MessageText";
 import { Conversation } from "@/components/Conversation";
 import { openExternal } from "@/lib/open";
+import { ReasonDialog } from "@/components/ReasonDialog";
+import { convMeta, splitAutoClosed } from "@/lib/triage";
 import {
   avatarColor, avatarInitial, elapsed, elapsedTitle, filterWaiting, waitCounts, kindLabel, REMINDER, type WaitFilter,
 } from "@/lib/waiting";
@@ -28,7 +30,18 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
   // Same header and same content frame on every tab: switching tabs only swaps the list.
   return (
     <>
-      <PageHeader title="Ahora" lead={tabs} />
+      <PageHeader title="Ahora" lead={tabs}>
+        {state.triage.pending > 0 && (
+          <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <LoaderCircle className="size-3 animate-spin" />Analizando {state.triage.pending} {state.triage.pending === 1 ? "conversación" : "conversaciones"}…
+          </span>
+        )}
+        {state.triage.error && (
+          <span className="inline-flex items-center gap-1 text-xs text-urgent" title={state.triage.error}>
+            <TriangleAlert className="size-3" />Falló el análisis
+          </span>
+        )}
+      </PageHeader>
       <div className="min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
         <div className="mx-auto flex max-w-[860px] flex-col gap-6 px-6 py-5">
           {ctl.tab === "esperando" ? (
@@ -37,11 +50,10 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
             <ClosedList items={state.snoozed} kind="snoozed" empty="Nada pospuesto" refresh={refresh} />
           ) : ctl.tab === "resueltas" ? (
             <ClosedList items={state.resolved} kind="resolved" empty="Nada resuelto todavía" refresh={refresh} />
-          ) : !hero ? (
-            <Empty icon={<Check className="size-4" />} title="Estás al día" text="No hay nada esperándote en este espacio." />
           ) : (
             <>
-              <Hero key={hero.item.id} entry={hero} ctl={ctl} state={state} refresh={refresh} />
+              {!hero && <Empty icon={<Check className="size-4" />} title="Estás al día" text="No hay nada esperándote en este espacio." />}
+              {hero && <Hero key={hero.item.id} entry={hero} ctl={ctl} state={state} refresh={refresh} />}
               {rest.length > 0 && (
                 <section>
                   <h3 className="mb-1.5 px-1 text-xs font-medium text-muted-foreground">Después <span className="ml-1 tabular-nums">{rest.length}</span></h3>
@@ -69,11 +81,66 @@ export function Ahora({ state, ctl, refresh }: { state: AppState; ctl: QueueCtl;
                   </div>
                 </section>
               )}
+              <AutoClosed items={state.triage.autoClosedToday} refresh={refresh} />
             </>
           )}
         </div>
       </div>
     </>
+  );
+}
+
+/** "Se ordenó solo hoy": conversations the AI closed by itself, each with an undo. */
+function AutoClosed({ items, refresh }: { items: Item[]; refresh: () => void }) {
+  const [expanded, setExpanded] = useState(false);
+  const [undo, setUndo] = useState<Item | null>(null);
+  if (items.length === 0) return null;
+  const { visible, hidden } = splitAutoClosed(items, expanded);
+  return (
+    <section className="rounded-lg border border-dashed p-3">
+      <h3 className="mb-1.5 text-xs font-medium text-muted-foreground">Se ordenó solo hoy <span className="ml-1 tabular-nums">{items.length}</span></h3>
+      <div className="flex flex-col">
+        {visible.map((item) => {
+          const open = item.url && item.url.startsWith("https://") ? item.url : null;
+          const c = item.conversation;
+          return (
+            <div key={item.id} className="flex items-center gap-2 py-1">
+              <button
+                type="button"
+                disabled={!open}
+                title={open ? "Abrir original" : undefined}
+                onClick={() => open && void openExternal(open)}
+                className="flex min-w-0 flex-1 items-baseline gap-1.5 text-left text-xs disabled:cursor-default"
+              >
+                <Check className="size-3 shrink-0 self-center text-success" />
+                <span className="min-w-0 truncate">
+                  {c?.who && <span className="font-medium">{c.who} · </span>}
+                  <span>{item.title}</span>
+                  {c?.autoClosed && <span className="text-muted-foreground"> — {c.autoClosed.reason}</span>}
+                </span>
+              </button>
+              <Button type="button" variant="ghost" size="xs" onClick={() => setUndo(item)}>Deshacer</Button>
+            </div>
+          );
+        })}
+      </div>
+      {(hidden > 0 || expanded) && items.length > 4 && (
+        <button type="button" onClick={() => setExpanded((e) => !e)} className="mt-1 text-xs text-muted-foreground hover:text-foreground">
+          {expanded ? "Ver menos" : `Ver las ${items.length} de hoy`}
+        </button>
+      )}
+      {undo && (
+        <ReasonDialog
+          open
+          onOpenChange={(o) => { if (!o) setUndo(null); }}
+          title="Deshacer"
+          description="Vuelve a Pendientes. La IA lo usará como ejemplo: sí era trabajo."
+          confirm="Deshacer"
+          placeholder="Por qué sí era trabajo (opcional)"
+          onConfirm={async (reason) => { await api.undoAuto(undo.id, reason); refresh(); }}
+        />
+      )}
+    </section>
   );
 }
 
@@ -338,6 +405,9 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
   const message = item.message ?? null;
   const [sendOpen, setSendOpen] = useState(false);
   const [t3Open, setT3Open] = useState(false);
+  const [notMineOpen, setNotMineOpen] = useState(false);
+  const conv = item.conversation ?? null;
+  const monitorName = conv && item.monitorId ? state.monitors.find((m) => m.id === item.monitorId)?.name : undefined;
 
   // Editable draft, saved (debounced) with itemAction draft. Nothing here sends anything.
   const [draft, setDraft] = useState(item.draft ?? "");
@@ -403,14 +473,24 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
     <article className="overflow-hidden rounded-lg border bg-card">
       <div className="flex flex-col gap-3 p-5">
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
-          {message?.author && <span className="font-medium text-foreground">{message.author}</span>}
-          <span className={message?.author ? undefined : "font-medium text-foreground"}>{message?.author ? `· ${item.source}` : item.source}</span>
-          <span>· {ago(item.waitingSince)}</span>
+          {conv ? (
+            <>
+              <span className="min-w-0 truncate">{convMeta(item)}</span>
+              {conv.status === "te_toca" && <Tag tone="urgent">{monitorName ?? "te toca"}</Tag>}
+            </>
+          ) : (
+            <>
+              {message?.author && <span className="font-medium text-foreground">{message.author}</span>}
+              <span className={message?.author ? undefined : "font-medium text-foreground"}>{message?.author ? `· ${item.source}` : item.source}</span>
+              <span>· {ago(item.waitingSince)}</span>
+            </>
+          )}
           {message && original && (
             <button type="button" onClick={() => void openExternal(original)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir original<ExternalLink className="size-3" /></button>
           )}
         </div>
         <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em]">{item.title}</h2>
+        {conv?.why && <p className="border-l-2 pl-3 text-muted-foreground">{conv.why}</p>}
         <div className="flex flex-wrap gap-1.5">
           {f?.status === "respondio" && <Tag tone="ok">{f.reply?.author ?? f.who} respondió</Tag>}
           {f?.status === "vencido" && <Tag tone="urgent">Sin respuesta {ago(f.sentAt)}</Tag>}
@@ -472,10 +552,22 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
           <Button variant="outline" onClick={() => { setDraft((d) => (d.trim() ? d : REMINDER)); document.getElementById("reply")?.focus(); }}>Recordar</Button>
         )}
         <div className="ml-auto flex items-center gap-2">
+          {conv && <Button variant="ghost" className="text-muted-foreground" onClick={() => setNotMineOpen(true)}>No es para mí…</Button>}
           {f && <Button variant="outline" onClick={() => ctl.followUp("keepWaiting")}>Seguir esperando</Button>}
           {f?.status === "vencido" && <Button variant="outline" onClick={() => ctl.followUp("stopWaiting")}>Ya no espero</Button>}
           <Button variant="outline" onClick={() => ctl.setSnoozeOpen(true)}><Clock />Posponer</Button>
           <SnoozeDialog ctl={ctl} />
+          {conv && (
+            <ReasonDialog
+              open={notMineOpen}
+              onOpenChange={setNotMineOpen}
+              title="No es para mí"
+              description="La IA lo usará como ejemplo para no repetirlo."
+              confirm="No es para mí"
+              placeholder="Por qué no es para ti (opcional)"
+              onConfirm={async (reason) => { await api.notMine(item.id, reason); refresh(); }}
+            />
+          )}
           {f?.status !== "vencido" && <Button variant="outline" onClick={ctl.done}><Check className="text-success" />Hecho</Button>}
         </div>
       </div>

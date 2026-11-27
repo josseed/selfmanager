@@ -16,6 +16,13 @@ const VERDICTS: { key: NonNullable<Item["verdict"]>; label: string; dot: string 
   { key: "resolved", label: "Ya lo resolvió otro", dot: "bg-success" },
 ];
 
+/** Auto-closed conversations take the info / resolved styling whatever the legacy verdict says. */
+function verdictOf(m: Item): Item["verdict"] {
+  const c = m.conversation;
+  if (c?.autoClosed) return c.status === "resuelto" ? "resolved" : "info";
+  return m.verdict;
+}
+
 export function Monitores({ state, onState }: { state: AppState; onState: (s: AppState) => void }) {
   const [selId, setSelId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"new" | "edit" | null>(null);
@@ -104,7 +111,7 @@ export function Monitores({ state, onState }: { state: AppState; onState: (s: Ap
                 <section className="flex min-w-0 flex-col gap-5">
                   {sel.messages.length === 0 && <p className="text-muted-foreground">Sin mensajes por ahora.</p>}
                   {VERDICTS.map((v) => {
-                    const msgs = sel.messages.filter((m) => m.verdict === v.key);
+                    const msgs = sel.messages.filter((m) => verdictOf(m) === v.key);
                     if (msgs.length === 0) return null;
                     return (
                       <div key={v.key}>
@@ -120,6 +127,7 @@ export function Monitores({ state, onState }: { state: AppState; onState: (s: Ap
                                 <span className="font-medium">{m.title}</span>
                                 <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.source} · {ago(m.waitingSince)}</span>
                               </div>
+                              {m.conversation?.why && <div className="border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
                               {m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
                             </article>
                           ))}

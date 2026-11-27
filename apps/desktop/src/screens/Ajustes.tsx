@@ -10,6 +10,9 @@ import { PageHeader } from "@/components/PageHeader";
 import { Mark } from "@/components/Tag";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
+import { Textarea } from "@/components/ui/textarea";
+import { correctionLabel } from "@/lib/triage";
+import { ago } from "../util";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
 import { chooseProvider, modelsOf, sameModel, type ModelChoice } from "@/lib/analysisModel";
 import { T3Status } from "@/components/T3Status";
@@ -51,6 +54,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
           <Cuentas state={state} busy={busy} run={run} />
           <Sistema state={state} busy={busy} run={run} />
           <AiSection state={state} busy={busy} run={run} />
+          {space && <ComoTrabajo key={space.id} triage={state.triage} busy={busy} run={run} />}
 
           <section>
             <div className="mb-1.5 flex items-center gap-2 px-1">
@@ -241,6 +245,56 @@ function AiSection({ state, busy, run }: { state: AppState; busy: boolean; run: 
             </div>
           </>
         )}
+      </div>
+    </section>
+  );
+}
+
+/** "Cómo trabajo": the profile the AI reads in every conversation analysis, plus what it learned from corrections. */
+function ComoTrabajo({ triage, busy, run }: { triage: AppState["triage"]; busy: boolean; run: Run }) {
+  const [text, setText] = useState(triage.profile);
+  const [justSaved, setJustSaved] = useState(false);
+  const dirty = text !== triage.profile;
+  return (
+    <section>
+      <div className="mb-1.5 flex items-baseline gap-2 px-1">
+        <h2 className="text-[13px] font-medium">Cómo trabajo</h2>
+        <span className="text-xs text-muted-foreground">La IA lo lee cada vez que analiza una conversación, junto con la regla de cada monitor.</span>
+      </div>
+      <div className="flex flex-col gap-2 rounded-lg border bg-card p-3">
+        <Textarea
+          value={text}
+          maxLength={6000}
+          rows={12}
+          className="min-h-56 font-mono text-xs"
+          aria-label="Cómo trabajo"
+          onChange={(e) => { setText(e.target.value); setJustSaved(false); }}
+          placeholder="Ej.: Soy el tech lead. Los saludos y agradecimientos no son trabajo. Lo que pide Daniel suele ser urgente."
+        />
+        <div className="flex items-center gap-2">
+          <Button disabled={busy || !dirty} onClick={() => void run(async () => { const s = await api.saveProfile(text); setJustSaved(true); return s; })}>Guardar</Button>
+          {justSaved && !dirty && <span className="text-xs text-success">Guardado</span>}
+          <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">{text.length} / 6000</span>
+        </div>
+      </div>
+      <h3 className="mt-3 mb-1.5 px-1 text-xs font-medium text-muted-foreground">Lo que aprendió de tus correcciones</h3>
+      <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
+        {triage.corrections.length === 0 && (
+          <p className="px-3 py-2.5 text-muted-foreground">Todavía no hay correcciones. Cuando uses «No es para mí…» o «Deshacer», aparecerán aquí.</p>
+        )}
+        {triage.corrections.map((c) => (
+          <div key={c.id} className="flex items-start gap-3 px-3 py-2">
+            <div className="min-w-0 flex-1">
+              <div className="flex items-baseline gap-2 text-xs text-muted-foreground">
+                <span>{ago(c.at)}</span>
+                <span className="font-medium text-foreground">{correctionLabel(c.kind)}</span>
+              </div>
+              <div>{c.reason || <span className="text-muted-foreground">(sin motivo)</span>}</div>
+              <div className="truncate text-xs text-muted-foreground">{c.sample.who} · {c.sample.title}</div>
+            </div>
+            <Button variant="ghost" size="xs" disabled={busy} onClick={() => void run(() => api.removeCorrection(c.id))}>Olvidar</Button>
+          </div>
+        ))}
       </div>
     </section>
   );
