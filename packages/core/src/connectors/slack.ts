@@ -216,8 +216,13 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       at: tsToIso(m.ts),
       url: url ?? permalink(info, channel, m.ts, m.thread_ts),
       threadKey: `${channel}:${threadTs}`,
+      ...(m.user && m.user === account.me ? { mine: true } : {}),
     };
   }
+
+  /** Like isHuman but keeps the account's own messages (Wave 8 conversations). */
+  const isHumanOrMine = (m: Json) =>
+    (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !m.bot_id && !!m.user;
 
   /** History of one conversation since a ts (null → last 24h), oldest first, humans only. */
   async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined, maxWaitSecs = 60) {
@@ -479,6 +484,45 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       if (latestMention) next[MENTIONS_KEY] = latestMention;
 
       return { messages: [...seen.values()].sort(byTime), cursor: { value: JSON.stringify(next) } };
+    },
+
+    async conversation(account, ref, limit) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const i = ref.threadKey.indexOf(":");
+      const channel = ref.threadKey.slice(0, i);
+      const threadTs = ref.threadKey.slice(i + 1);
+      let raw: Json[] = [];
+      if (ref.kind === "thread") {
+        // Slack pages replies oldest-first: follow the cursor to reach the newest.
+        let cursor: string | undefined;
+        for (let page = 0; page < THREAD_MAX_PAGES; page++) {
+          let j: Json;
+          try {
+            j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200, cursor });
+          } catch (e) {
+            if (page > 0 && e instanceof SlackApiError && e.code === "ratelimited") break;
+            throw e;
+          }
+          raw.push(...((j.messages ?? []) as Json[]));
+          cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
+          if (!cursor) break;
+        }
+        raw = raw.filter(isHumanOrMine).sort((a, b) => Number(a.ts) - Number(b.ts));
+        raw = raw.filter((m, k) => raw.findIndex((n) => n.ts === m.ts) === k);
+        const root = raw.find((m) => m.ts === threadTs);
+        const replies = raw.filter((m) => m.ts !== threadTs);
+        raw = [...(root ? [root] : []), ...replies.slice(-Math.max(0, limit - 1))];
+      } else {
+        const j = await call(token, "conversations.history", { channel, limit: Math.min(200, Math.max(limit * 2, limit)) });
+        raw = ((j.messages ?? []) as Json[])
+          .filter(isHumanOrMine)
+          .sort((a, b) => Number(a.ts) - Number(b.ts))
+          .slice(-limit);
+      }
+      const out: Message[] = [];
+      for (const m of raw) out.push(await toMessage(account, token, info, channel, m));
+      return out;
     },
 
     async thread(account, message) {
