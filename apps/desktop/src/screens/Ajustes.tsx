@@ -17,6 +17,8 @@ import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceFo
 import { chooseProvider, modelsOf, sameModel, type ModelChoice } from "@/lib/analysisModel";
 import { T3Status } from "@/components/T3Status";
 import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut, onSubmitShortcut } from "@/lib/submitShortcut";
 
 function Section({ title, hint, children }: { title: string; hint: string; children: React.ReactNode }) {
   return (
@@ -104,6 +106,10 @@ function SpaceSection({ space, hours, busy, run }: { space: AppState["spaces"][n
   const [creating, setCreating] = useState(false);
   const [fresh, setFresh] = useState<SpaceDraft>({ name: "", letter: "", color: SPACE_COLORS[1]! });
   const dirty = draft.name !== space.name || draft.letter !== space.letter || draft.color !== space.color;
+  const canSave = !busy && dirty && draft.name.trim() !== "" && draft.letter !== "";
+  const canCreate = !busy && fresh.name.trim() !== "" && fresh.letter !== "";
+  const saveSpace = () => void run(() => api.updateSpace(space.id, { name: draft.name.trim(), letter: draft.letter, color: draft.color }));
+  const createSpace = () => void run(async () => { const s = await api.createSpace({ name: fresh.name.trim(), letter: fresh.letter, color: fresh.color }); setCreating(false); return s; });
   return (
     <section>
       <div className="mb-1.5 flex items-center gap-2 px-1">
@@ -112,15 +118,15 @@ function SpaceSection({ space, hours, busy, run }: { space: AppState["spaces"][n
       </div>
       <div className="flex flex-col gap-3 rounded-lg border bg-card p-3">
         {!creating ? (
-          <>
+          <div className="flex flex-col gap-3" onKeyDown={onSubmitShortcut(saveSpace, canSave)}>
             <SpaceFields value={draft} onChange={setDraft} />
-            <div><Button disabled={busy || !dirty || draft.name.trim() === "" || draft.letter === ""} onClick={() => run(() => api.updateSpace(space.id, { name: draft.name.trim(), letter: draft.letter, color: draft.color }))}>Guardar</Button></div>
-          </>
+            <div><Button disabled={!canSave} onClick={saveSpace}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button></div>
+          </div>
         ) : (
-          <>
+          <div className="flex flex-col gap-3" onKeyDown={onSubmitShortcut(createSpace, canCreate)}>
             <SpaceFields autoFocus value={fresh} onChange={setFresh} />
-            <div><Button disabled={busy || fresh.name.trim() === "" || fresh.letter === ""} onClick={() => run(async () => { const s = await api.createSpace({ name: fresh.name.trim(), letter: fresh.letter, color: fresh.color }); setCreating(false); return s; })}>Crear y cambiar</Button></div>
-          </>
+            <div><Button disabled={!canCreate} onClick={createSpace}>Crear y cambiar<Kbd className="ml-1">⌘↵</Kbd></Button></div>
+          </div>
         )}
       </div>
       <FollowUpHours key={space.id} hours={hours} busy={busy} run={run} />
@@ -144,7 +150,7 @@ function FollowUpHours({ hours, busy, run }: { hours: number; busy: boolean; run
           aria-invalid={!valid}
         />
         <span className="text-xs text-muted-foreground">h</span>
-        <Button variant="outline" disabled={busy || !dirty} onClick={() => run(() => api.setSettings({ followUpHours: n }))}>Guardar</Button>
+        <Button variant="outline" disabled={busy || !dirty} onClick={() => run(() => api.setSettings({ followUpHours: n }))}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
       </div>
       <span className="text-[11px] text-muted-foreground">Horas hábiles (lun–vie, 9–18 h)</span>
     </div>
@@ -255,13 +261,14 @@ function ComoTrabajo({ triage, busy, run }: { triage: AppState["triage"]; busy: 
   const [text, setText] = useState(triage.profile);
   const [justSaved, setJustSaved] = useState(false);
   const dirty = text !== triage.profile;
+  const saveProfile = () => void run(async () => { const s = await api.saveProfile(text); setJustSaved(true); return s; });
   return (
     <section>
       <div className="mb-1.5 flex items-baseline gap-2 px-1">
         <h2 className="text-[13px] font-medium">Cómo trabajo</h2>
         <span className="text-xs text-muted-foreground">La IA lo lee cada vez que analiza una conversación, junto con la regla de cada monitor.</span>
       </div>
-      <div className="flex flex-col gap-2 rounded-lg border bg-card p-3">
+      <div className="flex flex-col gap-2 rounded-lg border bg-card p-3" onKeyDown={onSubmitShortcut(saveProfile, !busy && dirty)}>
         <Textarea
           value={text}
           maxLength={6000}
@@ -272,7 +279,7 @@ function ComoTrabajo({ triage, busy, run }: { triage: AppState["triage"]; busy: 
           placeholder="Ej.: Soy el tech lead. Los saludos y agradecimientos no son trabajo. Lo que pide Daniel suele ser urgente."
         />
         <div className="flex items-center gap-2">
-          <Button disabled={busy || !dirty} onClick={() => void run(async () => { const s = await api.saveProfile(text); setJustSaved(true); return s; })}>Guardar</Button>
+          <Button disabled={busy || !dirty} onClick={saveProfile}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
           {justSaved && !dirty && <span className="text-xs text-success">Guardado</span>}
           <span className="ml-auto text-[11px] tabular-nums text-muted-foreground">{text.length} / 6000</span>
         </div>
@@ -364,7 +371,7 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
         <h2 className="text-[13px] font-medium">Análisis de sesiones</h2>
         <span className="text-xs text-muted-foreground">Revisa qué sesiones antiguas siguen haciendo falta.</span>
       </div>
-      <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
+      <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0" onKeyDown={onSubmitShortcut(() => void save({ contextPath: path.trim() || null, model }), !!view && !busy && dirty)}>
         {!view ? (
           <p className="px-3 py-2.5 text-muted-foreground">{error ?? "Cargando…"}</p>
         ) : (
@@ -401,7 +408,7 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
               </div>
             </Row>
             <div className="flex items-center gap-3 px-3 py-2">
-              <Button size="xs" disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>Guardar</Button>
+              <Button size="xs" disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
               {view.projectName && <span className="text-xs text-muted-foreground">Proyecto de T3: <span className="font-mono">{view.projectName}</span></span>}
             </div>
             {(error || view.error) && <p role="alert" className="px-3 py-2 text-xs text-urgent">{error ?? view.error}</p>}

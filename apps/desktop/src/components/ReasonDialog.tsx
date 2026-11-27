@@ -3,6 +3,8 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cleanReason } from "@/lib/triage";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut, onSubmitShortcut } from "@/lib/submitShortcut";
 
 /** Dialog with an optional free-text reason (<= 300 chars), used by "No es para mí…" and "Deshacer". */
 export function ReasonDialog({ open, onOpenChange, title, description, confirm, onConfirm, placeholder }: {
@@ -28,7 +30,7 @@ export function ReasonDialog({ open, onOpenChange, title, description, confirm, 
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[440px]">
+      <DialogContent className="sm:max-w-[440px]" onKeyDown={onSubmitShortcut(() => void go(), !busy)}>
         <DialogHeader>
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription>{description}</DialogDescription>
@@ -44,7 +46,7 @@ export function ReasonDialog({ open, onOpenChange, title, description, confirm, 
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={() => onOpenChange(false)}>Cancelar</Button>
-          <Button disabled={busy} onClick={() => void go()}>{confirm}</Button>
+          <Button disabled={busy} onClick={() => void go()}>{confirm}<Kbd className="ml-1">⌘↵</Kbd></Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

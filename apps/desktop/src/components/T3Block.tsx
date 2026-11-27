@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/field";
 import { StatusIcon } from "@/components/StatusIcon";
 import { SendToT3 } from "@/components/SendToT3";
 import { openExternal } from "@/lib/open";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 const RUN_LABEL = { working: "Trabajando…", waiting: "Te pregunta algo", done: "Respondió", failed: "Falló" } as const;
 
@@ -63,9 +65,9 @@ export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentR
         </div>
       )}
       {run.status === "waiting" && (
-        <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); if (text.trim()) void answer(); }}>
+        <form className="mt-2 flex gap-2" onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void answer(); }}>
           <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Responder a T3…" aria-label="Responder a T3" />
-          <Button type="submit" variant="outline" disabled={busy || !text.trim()}>Responder</Button>
+          <Button type="submit" variant="outline" disabled={busy || !text.trim()}>Responder<Kbd className="ml-1">⌘↵</Kbd></Button>
         </form>
       )}
       {error && <p role="alert" className="mt-1 text-xs text-urgent">{error}</p>}

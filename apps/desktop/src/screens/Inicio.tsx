@@ -5,6 +5,8 @@ import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceFo
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { T3Status } from "@/components/T3Status";
 import { cn } from "@/lib/utils";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut, onSubmitShortcut } from "@/lib/submitShortcut";
 
 /** "Primer inicio": one calm screen — T3 status, first space, and the T3 projects that belong to it. */
 export function Inicio({ state, onState }: { state: AppState; onState: (s: AppState) => void }) {
@@ -35,7 +37,7 @@ export function Inicio({ state, onState }: { state: AppState; onState: (s: AppSt
 
   return (
     <div className="h-full overflow-y-auto bg-background">
-      <div className="mx-auto flex max-w-[520px] flex-col gap-7 px-6 py-14">
+      <div className="mx-auto flex max-w-[520px] flex-col gap-7 px-6 py-14" onKeyDown={onSubmitShortcut(() => void create(), ready && !busy)}>
         <header className="flex flex-col gap-1">
           <h1 className="text-xl font-semibold tracking-[-0.01em]">Bienvenido a Self Manager</h1>
           <p className="text-muted-foreground">Empecemos con un espacio: un lugar para lo que atiendes en una parte de tu vida.</p>
@@ -80,7 +82,7 @@ export function Inicio({ state, onState }: { state: AppState; onState: (s: AppSt
 
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <div className="flex items-center gap-3">
-          <Button disabled={!ready || busy} onClick={create}>Crear espacio</Button>
+          <Button disabled={!ready || busy} onClick={create}>Crear espacio<Kbd className="ml-1">⌘↵</Kbd></Button>
           <Button variant="ghost" disabled={busy} onClick={() => run(api.loadDemo)}>Probar con datos de ejemplo</Button>
         </div>
       </div>

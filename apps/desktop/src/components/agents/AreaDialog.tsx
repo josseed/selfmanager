@@ -3,6 +3,8 @@ import type { AreaView } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/field";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 /** Rename / pin an area. Mount with `key={area.id}` so the form resets per area. */
 export function AreaDialog({ area, onClose, onSave }: {
@@ -18,6 +20,7 @@ export function AreaDialog({ area, onClose, onSave }: {
         {area && (
           <form
             className="grid gap-4"
+            onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }}
             onSubmit={(e) => {
               e.preventDefault();
               const n = name.trim();
@@ -40,7 +43,7 @@ export function AreaDialog({ area, onClose, onSave }: {
             </label>
             <DialogFooter>
               <Button type="button" variant="outline" onClick={onClose}>Cancelar</Button>
-              <Button type="submit" disabled={!name.trim()}>Guardar</Button>
+              <Button type="submit" disabled={!name.trim()}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
             </DialogFooter>
           </form>
         )}

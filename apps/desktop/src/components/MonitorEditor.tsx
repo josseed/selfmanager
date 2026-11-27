@@ -7,6 +7,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Input } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { Mark } from "@/components/Tag";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut, onSubmitShortcut } from "@/lib/submitShortcut";
 
 interface Source { id: string; accountId: string; name: string; kind: string; accountKind: string; accountName: string }
 
@@ -81,7 +83,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
 
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[600px]">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-[600px]" onKeyDown={onSubmitShortcut(() => void save(), !busy && valid)}>
         <DialogHeader>
           <DialogTitle>{monitor ? "Editar monitor" : "Nuevo monitor"}</DialogTitle>
           <DialogDescription>La IA lee cada mensaje nuevo de las fuentes y lo clasifica según tu regla. No responde nada.</DialogDescription>
@@ -150,7 +152,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
-          <Button disabled={busy || !valid} onClick={save}>{monitor ? "Guardar" : "Crear monitor"}</Button>
+          <Button disabled={busy || !valid} onClick={save}>{monitor ? "Guardar" : "Crear monitor"}<Kbd className="ml-1">⌘↵</Kbd></Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

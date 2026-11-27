@@ -8,6 +8,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/field";
 import slackManifest from "../../../../docs/connectors/slack-app-manifest.json";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 export type ConnectorEntry = ConnectorInfo & { appConfigured: boolean };
 
@@ -210,7 +212,7 @@ function ConnectStep({ connector, onBack, onClose, onState }: {
           {connector.kind === "slack" && <SlackGuide />}
           {connector.kind === "google" && <GoogleGuide configured={connector.appConfigured} />}
           {connector.kind === "discord" && <DiscordGuide />}
-          <form id="connect-form" autoComplete="off" className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void submit(); }}>
+          <form id="connect-form" autoComplete="off" onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} className="flex flex-col gap-3" onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void submit(); }}>
             {fields.map((f) => (
               <label key={f.key} className="flex flex-col gap-1 text-xs text-muted-foreground">
                 <span className="text-foreground">{f.label}</span>
@@ -231,7 +233,7 @@ function ConnectStep({ connector, onBack, onClose, onState }: {
       <DialogFooter>
         <Button variant="outline" onClick={onClose}>Cancelar</Button>
         {!waiting && (
-          <Button type="submit" form="connect-form" disabled={pending || !ready}>{connector.auth === "oauth" ? "Continuar en el navegador" : "Conectar"}</Button>
+          <Button type="submit" form="connect-form" disabled={pending || !ready}>{connector.auth === "oauth" ? "Continuar en el navegador" : "Conectar"}<Kbd className="ml-1">⌘↵</Kbd></Button>
         )}
       </DialogFooter>
     </>

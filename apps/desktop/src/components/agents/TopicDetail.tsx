@@ -8,6 +8,8 @@ import { Input } from "@/components/ui/field";
 import { sectionSessions } from "@/lib/topics";
 import { ago } from "../../util";
 import { SessionRow } from "./SessionRow";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 export const UNSORTED_ID = "unsorted";
 
@@ -148,7 +150,7 @@ export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAn
 
       <Dialog open={modal === "rename"} onOpenChange={(o) => !o && setModal(null)}>
         <DialogContent className="sm:max-w-md">
-          <form onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onRename(name.trim()); setModal(null); } }} className="grid gap-4">
+          <form onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} onSubmit={(e) => { e.preventDefault(); if (name.trim()) { onRename(name.trim()); setModal(null); } }} className="grid gap-4">
             <DialogHeader>
               <DialogTitle className="text-sm">Renombrar tema</DialogTitle>
               <DialogDescription>El nombre que pongas no lo cambia la IA.</DialogDescription>
@@ -156,7 +158,7 @@ export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAn
             <Input value={name} onChange={(e) => setName(e.target.value)} autoFocus aria-label="Nombre del tema" />
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setModal(null)}>Cancelar</Button>
-              <Button type="submit" disabled={!name.trim()}>Guardar</Button>
+              <Button type="submit" disabled={!name.trim()}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
             </DialogFooter>
           </form>
         </DialogContent>

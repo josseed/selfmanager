@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/field";
 import { MANIFEST_PRETTY, copyText } from "@/components/ConnectDialog";
+import { Kbd } from "@/components/ui/kbd";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 const SLACK_APPS = "https://api.slack.com/apps";
 
@@ -78,7 +80,7 @@ export function LiveDialog({ account, onClose, onState }: { account: Account; on
           <li>En <span className="text-foreground">Basic Information → App-Level Tokens</span> crea un token con el permiso <span className="font-mono text-foreground">connections:write</span>.</li>
           <li>
             Pégalo aquí (empieza con <span className="font-mono">xapp-…</span>):
-            <form id="live-form" autoComplete="off" className="mt-1.5" onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void save(); }}>
+            <form id="live-form" autoComplete="off" onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} className="mt-1.5" onSubmit={(e) => { e.preventDefault(); if (ready && !pending) void save(); }}>
               <Input type="password" autoComplete="off" spellCheck={false} placeholder="xapp-…" value={token} onChange={(e) => setToken(e.target.value)} />
             </form>
           </li>
@@ -86,7 +88,7 @@ export function LiveDialog({ account, onClose, onState }: { account: Account; on
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
         <DialogFooter>
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
-          <Button type="submit" form="live-form" disabled={pending || !ready}>{pending ? "Conectando…" : "Guardar"}</Button>
+          <Button type="submit" form="live-form" disabled={pending || !ready}>{pending ? "Conectando…" : "Guardar"}<Kbd className="ml-1">⌘↵</Kbd></Button>
         </DialogFooter>
         {manifest && <ManifestDialog onClose={() => setManifest(false)} />}
       </DialogContent>
