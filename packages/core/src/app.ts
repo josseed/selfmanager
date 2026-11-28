@@ -27,6 +27,8 @@ class HttpError extends Error {
 }
 const bad = (m: string) => new HttpError(400, m);
 const notFound = () => new HttpError(404, "not found");
+/** Messages shown (and given to drafts and T3) around a conversation item. */
+const CONTEXT_LIMIT = 50;
 
 const json = (v: unknown, status = 200) =>
   new Response(JSON.stringify(v), {
@@ -339,11 +341,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     return u;
   }
 
+  /**
+   * The messages around an item. A conversation item shows exactly the conversation the AI analysed
+   * (its DM, group or thread), never the unrelated channel messages around a top-level post.
+   */
+  async function contextOf(item: Item, account: Account, connector: MessageConnector, message: Message): Promise<Message[]> {
+    const ref = item.conversation?.ref;
+    if (ref && connector.conversation) return connector.conversation(account, ref, CONTEXT_LIMIT);
+    return connector.thread(account, message);
+  }
+
   async function threadOf(item: Item): Promise<Message[]> {
     if (!item.message) return [];
     const { account, connector } = itemMessage(item);
     try {
-      const t = await connector.thread(account, item.message);
+      const t = await contextOf(item, account, connector, item.message);
       return t.length ? t : [item.message];
     } catch {
       return [item.message]; // context is best effort
@@ -400,7 +412,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (req.method === "GET" && seg[0] === "items" && seg.length === 3 && seg[2] === "thread") {
       const item = activeItem(seg[1]);
       const { message, account, connector } = itemMessage(item);
-      const got = await connectorCall(() => connector.thread(account, message));
+      const got = await connectorCall(() => contextOf(item, account, connector, message));
       const messages = got.some((m) => m.id === message.id)
         ? got
         : [...got, message].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));

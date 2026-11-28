@@ -660,6 +660,17 @@ describe("thread route and Slack-like text", () => {
     expect(r2.body.messages.map((m: Message) => m.id)).toEqual(["m1", "m2"]);
   });
 
+  test("a conversation item shows its analysed conversation, not the channel around it", async () => {
+    const { acc, id } = await withItem();
+    conn.threadOut = [msg(acc.id, "x1", "otro tema"), msg(acc.id, "m1", "hola"), msg(acc.id, "x2", "otro tema más")];
+    const refs: unknown[] = [];
+    (conn as { conversation?: unknown }).conversation = async (_a: unknown, ref: unknown) => { refs.push(ref); return [msg(acc.id, "m1", "hola")]; };
+    const r = await call("GET", `/items/${id}/thread`);
+    expect(r.body.messages.map((m: Message) => m.id)).toEqual(["m1"]);
+    expect(refs).toHaveLength(1);
+    (conn as { conversation?: unknown }).conversation = undefined;
+  });
+
   test("404 unknown or in another space, 502 on connector error", async () => {
     const { id } = await withItem();
     conn.threadFail = true;
