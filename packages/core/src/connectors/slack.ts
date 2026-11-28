@@ -10,7 +10,7 @@ const API = "https://slack.com/api/";
 const DAY = 86400;
 const MAX_PER_PLACE = 50;
 const THREAD_WINDOW = 7 * 86400; // parents whose threads are scanned for new replies
-const MAX_THREADS_PER_PLACE = 8; // conversations.replies calls per channel per pass
+const MAX_THREADS_PER_PLACE = 15; // conversations.replies calls per channel per pass
 const THREAD_MAX = 20;
 const THREAD_MAX_PAGES = 20;
 const MAX_PAGES = 20;
@@ -251,7 +251,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     const active = ((j.messages ?? []) as Json[])
       .map((p) => ({ p, mark: cur[`${channel}/${p.ts}`] ?? base }))
       .filter(({ p, mark }) => Number(p.reply_count) > 0 && p.latest_reply && Number(p.latest_reply) > Number(mark))
-      .sort((a, b) => Number(a.p.latest_reply) - Number(b.p.latest_reply))
+      .sort((a, b) => Number(b.p.latest_reply) - Number(a.p.latest_reply)) // most recent activity first
       .slice(0, MAX_THREADS_PER_PLACE); // the rest wait for the next pass (their watermark doesn't move)
     const messages: Message[] = [];
     const marks: Record<string, string> = {};
@@ -576,7 +576,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     /**
      * Your own messages. Choice: ONE search.messages call (`from:<@me>`, newest first, max 50 per pass)
      * instead of re-reading every DM or thread, so it costs one request regardless of conversations. It covers
-     * DMs, group DMs and channels; channel messages count only when they mention someone (<@U…>).
+     * DMs, group DMs and channels; channel messages count only when they mention someone (<@U…>) or are replies inside a thread.
      * Trade-offs: needs search:read (without it we return nothing instead of failing) and Slack's search
      * index lags a few seconds. The cursor is the newest ts seen.
      */
@@ -601,13 +601,15 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
         const kind: SentMessage["kind"] = m.channel.is_im ? "dm" : m.channel.is_mpim ? "mpim" : "thread";
         const raw = String(m.text ?? "");
         const others = [...raw.matchAll(MENTION_RE)].filter((x) => x[1] !== account.me);
-        if (kind === "thread" && !others.length) continue;
         let threadTs: string | undefined;
         try {
           threadTs = new URL(String(m.permalink)).searchParams.get("thread_ts") ?? undefined;
         } catch {
           /* no permalink */
         }
+        // Own replies inside a thread count even without a mention; top-level channel posts need one.
+        const inThread = !!threadTs && threadTs !== String(m.ts);
+        if (kind === "thread" && !others.length && !inThread) continue;
         const msg = await toMessage(account, token, info, channel, { ...m, thread_ts: threadTs }, m.permalink || undefined);
         messages.push({ ...msg, kind, who: await recipients(account, token, channel, kind, raw) });
       }

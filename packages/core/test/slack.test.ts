@@ -184,6 +184,30 @@ describe("slack connector", () => {
       expect(s.reqs.filter((x) => x.method === "conversations.replies")).toHaveLength(1);
     });
 
+    test("hilos: salta los que no tienen actividad nueva y prefiere los más recientes bajo el tope", async () => {
+      const parents = Array.from({ length: 17 }, (_, i) => ({ p: ts(100000 + i), latest: ts(2000 + i * 100) })); // i=0 es el más reciente
+      const stale = ts(120000), staleLatest = ts(9000);
+      const s = setup({
+        "conversations.history": () => ({
+          ok: true,
+          messages: [
+            ...parents.map(({ p, latest }) => ({ ts: p, user: "UALICE", text: "padre", reply_count: 2, latest_reply: latest })),
+            { ts: stale, user: "UALICE", text: "viejo", reply_count: 1, latest_reply: staleLatest },
+          ],
+        }),
+        "conversations.replies": () => ({ ok: true, messages: [] }),
+      });
+      withToken(s);
+      const r = await s.slack.fetchNew(account, [place], { value: JSON.stringify({ [`C1/${stale}`]: staleLatest }) });
+      const called = s.reqs.filter((x) => x.method === "conversations.replies").map((x) => x.params.ts);
+      expect(called).toHaveLength(15);
+      expect(called).toEqual(parents.slice(0, 15).map((x) => x.p)); // más reciente primero, sin el hilo con marca al día
+      const marks = JSON.parse(r.cursor.value!);
+      expect(marks[`C1/${stale}`]).toBe(staleLatest);
+      expect(marks[`C1/${parents[16].p}`]).toBeUndefined(); // los que no entraron esperan a la siguiente vuelta
+      expect(marks[`C1/${parents[0].p}`]).toBe(parents[0].latest);
+    });
+
     test("error de Slack sale en español", async () => {
       const s = setup({ "conversations.history": () => ({ ok: false, error: "channel_not_found" }) });
       withToken(s);
@@ -602,5 +626,25 @@ describe("slack connector", () => {
       expect(err).toBeInstanceOf(Error);
       expect(String((err as Error).message)).not.toContain("secret-token");
     }
+  });
+  test("sentByMe: respuesta propia en hilo sin mención se devuelve; mensaje propio de canal sin hilo ni mención se omite", async () => {
+    const tReply = ts(200), tTop = ts(100), parent = "1700000000.000100";
+    const hit = (t: string, text: string, extra = "") => ({
+      ts: t, user: "UME", text, channel: { id: "C1", name: "scrapers" },
+      permalink: `https://acme.slack.com/archives/C1/p${t.replace(".", "")}${extra}`,
+    });
+    const s = setup({
+      "search.messages": () => ({
+        ok: true,
+        messages: { matches: [hit(tReply, "listo, ya lo arreglé", `?thread_ts=${parent}&cid=C1`), hit(tTop, "listo, desplegado")] },
+      }),
+      "conversations.info": () => ({ ok: true, channel: { id: "C1", name: "scrapers" } }),
+    });
+    withToken(s);
+    const r = await s.slack.sentByMe!(account, { value: ts(86400 - 10) });
+    expect(r.messages).toHaveLength(1);
+    expect(r.messages[0]).toMatchObject({ kind: "thread", text: "listo, ya lo arreglé", threadKey: `C1:${parent}` });
+    expect(r.cursor.value).toBe(tTop);
+    expect(s.reqs.some((x) => x.method === "chat.postMessage")).toBe(false);
   });
 });
