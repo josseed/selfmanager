@@ -16,7 +16,8 @@ export interface SpaceView {
 
 export interface MonitorView extends Monitor {
   sources: { placeId: string; name: string; placeKind: string; accountId: string; accountKind: string; accountName: string }[];
-  counts: { work: number; doubt: number };
+  /** Open items: `work` = te toca (yours), `waiting` = you wait on others, `doubt` = legacy unsure verdicts. */
+  counts: { work: number; waiting: number; doubt: number };
   messages: Item[];
 }
 

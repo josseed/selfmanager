@@ -813,8 +813,13 @@ describe("inputs", () => {
     expect(by("i")).toMatchObject({ origin: "monitor", verdict: "info", state: "done" });
     expect(by("r")).toMatchObject({ verdict: "resolved", state: "done" });
     const s = await getState();
-    expect(s.monitors[0].counts).toEqual({ work: 1, doubt: 0 });
+    expect(s.monitors[0].counts).toEqual({ work: 1, waiting: 0, doubt: 0 });
     expect(s.monitors[0].messages.map((i) => i.id).sort()).toEqual(["conv-a1:C1:i", "conv-a1:C1:r", "conv-a1:C1:w"]);
+    // Something you wait on in a monitored channel is not work for you.
+    const w = by("w");
+    store.update("item", w.id, { state: "waiting", conversation: { ...w.conversation!, status: "esperas" } });
+    expect((await getState()).monitors[0].counts).toEqual({ work: 0, waiting: 1, doubt: 0 });
+    store.update("item", w.id, { state: w.state, conversation: w.conversation });
     // notify: only the one that is work for you.
     expect(s.notices.map((n) => n.title)).toEqual(["Infra · Slack · #infra"]);
     expect(s.notices[0].body).toBe("T: falla el deploy");
@@ -928,7 +933,7 @@ describe("queue hides superseded items", () => {
     expect(s.snoozed).toEqual([]);
     expect(s.resolved).toEqual([]);
     expect(s.monitors[0].messages).toEqual([]);
-    expect(s.monitors[0].counts).toEqual({ work: 0, doubt: 0 });
+    expect(s.monitors[0].counts).toEqual({ work: 0, waiting: 0, doubt: 0 });
     expect(s.badge).toBe(0);
   });
 });

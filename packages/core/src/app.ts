@@ -238,8 +238,10 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           return p && a ? [{ placeId: p.id, name: p.name, placeKind: p.kind, accountId: a.id, accountKind: a.kind, accountName: a.name }] : [];
         }),
         counts: {
-          work: open.filter((i) => i.verdict === "work").length,
-          doubt: open.filter((i) => i.verdict === "doubt").length,
+          // A conversation counts by what the AI decided; "esperas" is work you wait on, not yours.
+          work: open.filter((i) => (i.conversation ? i.conversation.status === "te_toca" : i.verdict === "work")).length,
+          waiting: open.filter((i) => i.conversation?.status === "esperas").length,
+          doubt: open.filter((i) => !i.conversation && i.verdict === "doubt").length,
         },
         messages: mine,
       };

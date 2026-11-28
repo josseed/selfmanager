@@ -304,7 +304,7 @@ describe("message engine", () => {
 
     const s = await getState();
     expect(s.queue.map((q) => q.item.id).sort()).toEqual([id("m1"), id("m2")]);
-    expect(s.monitors[0].counts).toEqual({ work: 1, doubt: 0 });
+    expect(s.monitors[0].counts).toEqual({ work: 1, waiting: 0, doubt: 0 });
     // What the AI closed by itself stays visible in the monitor's list and in "Se ordenó solo hoy".
     expect(s.monitors[0].messages.map((i) => i.id).sort()).toEqual(["m2", "m3", "m4"].map(id));
     expect(s.triage.autoClosedToday.map((i) => i.id).sort()).toEqual([id("m3"), id("m4")]);

@@ -14,18 +14,30 @@ import { PageHeader } from "@/components/PageHeader";
 import { Mark, Tag } from "@/components/Tag";
 import { T3Block } from "@/components/T3Block";
 
-const VERDICTS: { key: NonNullable<Item["verdict"]>; label: string; dot: string }[] = [
-  { key: "work", label: "Genera trabajo", dot: "bg-urgent" },
+type Group = "te_toca" | "esperas" | "doubt" | "info" | "resuelto";
+
+const GROUPS: { key: Group; label: string; dot: string }[] = [
+  { key: "te_toca", label: "Te toca", dot: "bg-urgent" },
+  { key: "esperas", label: "Esperando a otros", dot: "bg-info" },
   { key: "doubt", label: "Dudoso: revisa tú", dot: "bg-info" },
   { key: "info", label: "Solo información", dot: "bg-muted-foreground/60" },
-  { key: "resolved", label: "Ya lo resolvió otro", dot: "bg-success" },
+  { key: "resuelto", label: "Ya lo resolvió otro", dot: "bg-success" },
 ];
 
-/** Auto-closed conversations take the info / resolved styling whatever the legacy verdict says. */
-function verdictOf(m: Item): Item["verdict"] {
+/** A conversation is grouped by what the AI decided; items from before conversations use the old verdict. */
+export function groupOf(m: Item): Group | null {
   const c = m.conversation;
-  if (c?.autoClosed) return c.status === "resuelto" ? "resolved" : "info";
-  return m.verdict;
+  if (c) {
+    if (c.autoClosed) return c.status === "resuelto" ? "resuelto" : "info";
+    return c.status;
+  }
+  switch (m.verdict) {
+    case "work": return "te_toca";
+    case "doubt": return "doubt";
+    case "info": return "info";
+    case "resolved": return "resuelto";
+    default: return null;
+  }
 }
 
 export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; refresh: () => void; onOpenInAhora: (id: string) => void }) {
@@ -68,8 +80,9 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
                     <span className="ml-0.5">{m.sources.length} {m.sources.length === 1 ? "fuente" : "fuentes"}</span>
                   </span>
                   <span className="flex flex-wrap gap-1.5">
-                    <Tag tone="urgent">{m.counts.work} generan trabajo</Tag>
-                    <Tag tone="info">{m.counts.doubt} dudosos</Tag>
+                    <Tag tone="urgent">{m.counts.work} te toca{m.counts.work === 1 ? "" : "n"}</Tag>
+                    {m.counts.waiting > 0 && <Tag tone="info">{m.counts.waiting} esperando</Tag>}
+                    {m.counts.doubt > 0 && <Tag tone="info">{m.counts.doubt} dudosos</Tag>}
                   </span>
                 </button>
               );
@@ -115,8 +128,8 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
               <div className="grid items-start gap-5 lg:grid-cols-[1fr_300px]">
                 <section className="flex min-w-0 flex-col gap-6">
                   {sel.messages.length === 0 && <p className="text-muted-foreground">Sin mensajes por ahora.</p>}
-                  {VERDICTS.map((v) => {
-                    const msgs = sel.messages.filter((m) => verdictOf(m) === v.key);
+                  {GROUPS.map((v) => {
+                    const msgs = sel.messages.filter((m) => groupOf(m) === v.key);
                     if (msgs.length === 0) return null;
                     return (
                       <div key={v.key}>
