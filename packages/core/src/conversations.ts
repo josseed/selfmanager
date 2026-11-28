@@ -34,7 +34,10 @@ const DEFAULT_RETRY_MS = 120_000;
 const BATCH = 6;
 const CONTEXT = 25;
 const REFRESH_CAP = 10;
+const REFRESH_CLOSED_CAP = 5;
+const CLOSED_WINDOW_MS = 3 * 24 * 3_600_000;
 const REFRESH_LIMIT = 3;
+const AGENT_REPLY_MAX = 1500;
 const MAX_ATTEMPTS = 3;
 const SEEN_MAX = 5000;
 const CORRECTIONS_KEPT = 100;
@@ -118,6 +121,8 @@ export interface TouchOpts {
   ref?: ConvRef;
   /** Skip the "already seen in this process" check (refresh pass: the conversation really changed). */
   bypassSeen?: boolean;
+  /** Re-queue even when the message is the stored `lastMessageId` (the T3 session changed, not the chat). */
+  force?: boolean;
 }
 
 export class ConversationEngine {
@@ -163,8 +168,8 @@ export class ConversationEngine {
     const id = conversationItemId(ref);
     const sk = `${account.id}:${message.id}`;
     const item = this.o.store.get("item", id);
-    if (item?.conversation?.lastMessageId === message.id) return;
-    if (!opts.bypassSeen && this.seen.has(sk)) return;
+    if (!opts.force && item?.conversation?.lastMessageId === message.id) return;
+    if (!opts.force && !opts.bypassSeen && this.seen.has(sk)) return;
     this.seen.delete(sk);
     this.seen.set(sk, true);
     if (this.seen.size > SEEN_MAX) this.seen.delete(this.seen.keys().next().value!);
@@ -182,6 +187,16 @@ export class ConversationEngine {
     });
     this.save();
     this.ensureTimer();
+  }
+
+  /** Re-queues a conversation whose T3 session changed: same debounce, bypassing the "already analysed" checks. */
+  retouch(itemId: string) {
+    const item = this.o.store.get("item", itemId);
+    const conv = item?.conversation;
+    if (!item || !conv || !item.message || item.supersededBy) return;
+    const account = this.o.store.get("account", conv.ref.accountId);
+    if (!account) return;
+    this.touch(account, item.message, { ref: conv.ref, monitorId: item.monitorId, force: true });
   }
 
   /** A message of a monitored place (your own, or a mention) still follows that monitor's rule. */
@@ -297,25 +312,36 @@ export class ConversationEngine {
   /** Notices conversations that changed while nobody told us (your replies, others resolving it). */
   async refresh(account: Account, connector: MessageConnector) {
     if (!connector.conversation || this.demo()) return;
-    const items = this.o.store.list("item", account.spaceId)
-      .filter((i) => i.conversation?.ref.accountId === account.id && !i.supersededBy && (i.state === "open" || i.state === "waiting") && !this.pending.has(i.id))
+    const mine = this.o.store.list("item", account.spaceId)
+      .filter((i) => i.conversation?.ref.accountId === account.id && !i.supersededBy && !this.pending.has(i.id));
+    const active = mine.filter((i) => i.state === "open" || i.state === "waiting").sort((a, b) => a.id.localeCompare(b.id));
+    const since = this.now() - CLOSED_WINDOW_MS;
+    const closed = mine
+      .filter((i) => i.state === "done" && time(i.closedAt ?? i.conversation!.analyzedAt) >= since)
       .sort((a, b) => a.id.localeCompare(b.id));
-    if (!items.length) return;
-    const start = (this.rr.get(account.id) ?? 0) % items.length;
-    const n = Math.min(REFRESH_CAP, items.length);
-    this.rr.set(account.id, (start + n) % items.length);
+    if (!(await this.recheck(account, connector, active, account.id, REFRESH_CAP))) return;
+    await this.recheck(account, connector, closed, `${account.id}:closed`, REFRESH_CLOSED_CAP);
+  }
+
+  /** Round-robin over `items`, `cap` per pass. False when the connector failed (stop hammering it). */
+  private async recheck(account: Account, connector: MessageConnector, items: Item[], rrKey: string, cap: number): Promise<boolean> {
+    if (!items.length) return true;
+    const start = (this.rr.get(rrKey) ?? 0) % items.length;
+    const n = Math.min(cap, items.length);
+    this.rr.set(rrKey, (start + n) % items.length);
     for (let k = 0; k < n; k++) {
       const it = items[(start + k) % items.length];
       const conv = it.conversation!;
       try {
-        const msgs = sortMessages(await connector.conversation(account, conv.ref, REFRESH_LIMIT));
+        const msgs = sortMessages(await connector.conversation!(account, conv.ref, REFRESH_LIMIT));
         const newest = msgs[msgs.length - 1];
         if (newest && newest.id !== conv.lastMessageId) this.touch(account, newest, { ref: conv.ref, monitorId: it.monitorId, bypassSeen: true });
       } catch (e) {
         this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
-        return; // do not hammer a failing or rate-limited API
+        return false;
       }
     }
+    return true;
   }
 
   // ---- Overdue ---------------------------------------------------------------------------------
@@ -443,6 +469,7 @@ export class ConversationEngine {
         monitor: mon ? { name: mon.name, rule: mon.rule } : null, messages: msgs,
         previous: prev?.conversation ? { status: prev.conversation.status, title: prev.title, why: prev.conversation.why } : null,
         userDecision: prev?.conversation?.userDecision?.kind ?? null,
+        ...(prev?.agentRun ? { agent: { status: prev.agentRun.status, project: prev.agentRun.projectName, reply: prev.agentRun.reply ? clip(prev.agentRun.reply, AGENT_REPLY_MAX) : null, startedAt: prev.agentRun.startedAt } } : {}),
       };
     });
     const me = [...contexts.values()].flat().find((m) => m.mine && m.author)?.author ?? account.name;
@@ -563,8 +590,10 @@ export class ConversationEngine {
       snoozedUntil = null;
       closedAt = null;
     } else {
-      // resuelto / info
-      if (!prev || prev.state === "open" || prev.state === "waiting" || prev.state === "snoozed") {
+      // resuelto / info (never while T3 is still working on it: it stays as it was)
+      if (prev?.agentRun?.status === "working") {
+        autoClosed = null;
+      } else if (!prev || prev.state === "open" || prev.state === "waiting" || prev.state === "snoozed") {
         state = "done";
         closedAt = nowIso;
         autoClosed = { at: nowIso, reason: v.why };
