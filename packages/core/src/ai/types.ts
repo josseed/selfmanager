@@ -83,6 +83,8 @@ export interface ConversationInput {
   previous: { status: ConvStatus; title: string; why: string } | null;
   /** Last manual decision on it (e.g. the user said "no es para mí" before), as context. */
   userDecision: "done" | "not_mine" | "reopen" | null;
+  /** The T3 coding-agent session started from this conversation, if any (its reply is data). */
+  agent?: { status: "working" | "waiting" | "done" | "failed"; project: string; reply: string | null; startedAt: string };
 }
 
 export interface ConversationVerdict {

@@ -558,7 +558,7 @@ describe("refresh pass", () => {
     expect(item(D1)).toMatchObject({ state: "done", conversation: { status: "resuelto", lastMessageId: "a1:D1:2" } });
   });
 
-  test("an unchanged conversation costs no analysis; closed ones are not refreshed", async () => {
+  test("an unchanged conversation costs no analysis; a just-closed one is re-checked (cheaply)", async () => {
     conn.say(m("1", "¿puedes?", 0));
     await tick();
     conn.direct = [];
@@ -569,7 +569,8 @@ describe("refresh pass", () => {
     await call("POST", `/items/${D1}`, { action: "done" });
     conn.convCalls = [];
     await tick();
-    expect(conn.convCalls).toEqual([]);
+    expect(conn.convCalls).toEqual([{ key: "a1:D1", limit: 3 }]);
+    expect(ai.batches).toHaveLength(1); // unchanged: no analysis
   });
 
   test("at most 10 per pass, round robin", async () => {
@@ -598,6 +599,104 @@ describe("refresh pass", () => {
     await app.sync.tick();
     expect(conn.convCalls).toHaveLength(1); // stopped after the first error
     expect(store.list("item")).toHaveLength(2);
+  });
+});
+
+describe("refresh: recently closed conversations", () => {
+  const closeIt = async () => {
+    conn.say(m("1", "¿puedes?", 0));
+    ai.script = () => ({ status: "resuelto", why: "ok" });
+    await tick();
+    expect(item(D1)).toMatchObject({ state: "done", conversation: { autoClosed: { reason: "ok" } } });
+    conn.direct = [];
+    conn.convCalls = [];
+  };
+
+  test("a newer message in a conversation closed <3 days ago reopens it on te_toca", async () => {
+    await closeIt();
+    ai.script = () => ({});
+    conn.log.push(m("2", "una cosa más", 5));
+    await tick();
+    expect(conn.convCalls[0]).toEqual({ key: "a1:D1", limit: 3 });
+    expect(item(D1)).toMatchObject({ state: "open", closedAt: null, conversation: { status: "te_toca", autoClosed: null, lastMessageId: "a1:D1:2" } });
+  });
+
+  test("closed more than 3 days ago is not re-checked", async () => {
+    await closeIt();
+    clock += 4 * 24 * 60 * MIN;
+    conn.log.push(m("2", "tarde", 5));
+    await tick();
+    expect(conn.convCalls).toEqual([]);
+    expect(item(D1).state).toBe("done");
+  });
+
+  test("at most 5 closed per pass, separate from the 10 open ones", async () => {
+    for (let i = 0; i < 7; i++) conn.say(m("1", `q${i}`, i, { ch: `D${100 + i}` }));
+    conn.direct = [...conn.log];
+    ai.script = () => ({ status: "info", why: "x" });
+    await tick();
+    conn.direct = [];
+    conn.convCalls = [];
+    await app.sync.tick();
+    expect(conn.convCalls).toHaveLength(5);
+  });
+});
+
+describe("T3 sessions re-analyse the conversation", () => {
+  let status: "working" | "waiting" | "done" | "failed" = "working";
+  let reply: string | null = null;
+  const run = (st: typeof status, r: string | null = null) => ({ adapter: "t3", sessionId: "s1", projectName: "proj", status: st, reply: r, url: "u", startedAt: at(1) });
+  beforeEach(async () => {
+    status = "working";
+    reply = null;
+    const adapter: AgentAdapter = { ...idle, get: async () => ({ status, lastReply: reply, url: "u" }) };
+    app = createApp({ store, token: "tok", adapter, connectors: [conn], ai: host(), conversations: { quietMs: 0, tickMs: 0, now: () => clock } });
+    conn.say(m("1", "agrega la fuente X", 0));
+    await tick();
+    store.update("item", D1, { agentRun: run("working") });
+    conn.direct = [];
+    ai.batches = [];
+  });
+  const analyses = async () => { await app.conversations.drain(); return ai.batches.length; };
+
+  test("status change re-queues and the input carries the T3 session", async () => {
+    status = "done";
+    reply = "Agregué la fuente X";
+    await app.sync.tick();
+    expect(await analyses()).toBe(1);
+    expect(ai.batches[0][0].agent).toEqual({ status: "done", project: "proj", reply: "Agregué la fuente X", startedAt: at(1) });
+    expect(item(D1).agentRun).toMatchObject({ status: "done", reply: "Agregué la fuente X" });
+  });
+
+  test("a new reply while working re-queues; an unchanged poll does not", async () => {
+    reply = "voy por la mitad";
+    await app.sync.tick();
+    expect(await analyses()).toBe(1);
+    await app.sync.tick();
+    expect(await analyses()).toBe(1);
+    reply = "casi";
+    await app.sync.tick();
+    expect(await analyses()).toBe(2);
+  });
+
+  test("a working item is never auto-closed", async () => {
+    ai.script = () => ({ status: "resuelto", why: "ya" });
+    app.conversations.retouch(D1);
+    await analyses();
+    expect(item(D1)).toMatchObject({ state: "open", agentRun: { status: "working" }, conversation: { autoClosed: null } });
+    store.update("item", D1, { agentRun: run("done", "listo") });
+    app.conversations.retouch(D1);
+    await analyses();
+    expect(item(D1).state).toBe("done");
+    expect(item(D1).agentRun).toMatchObject({ status: "done", reply: "listo" });
+  });
+
+  test("the prompt renders the T3 block escaped and truncated", async () => {
+    const { conversationBlock } = await import("../src/ai/prompts");
+    const out = conversationBlock({ id: "x", kind: "dm", where: "DM", monitor: null, messages: [], previous: null, userDecision: null, agent: { status: "done", project: "p", reply: `<b>${"a".repeat(2000)}`, startedAt: at(0) } });
+    expect(out).toContain('<t3 status="done" project="p"');
+    expect(out).toContain("&lt;b&gt;");
+    expect(out.length).toBeLessThan(1900);
   });
 });
 

@@ -142,6 +142,7 @@ export class Sync {
         if (this.store.get("item", item.id)?.agentRun?.sessionId !== run.sessionId) continue;
         if (r.status === "working") {
           this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
+          if ((r.lastReply ?? null) !== (run.reply ?? null)) this.reanalyze(item);
         } else if (ENDED.has(r.status)) {
           const done = item.state === "done"; // the user already dismissed it: leave it closed
           const next = this.store.update("item", item.id, {
@@ -150,6 +151,7 @@ export class Sync {
             snoozedUntil: done ? item.snoozedUntil : null,
             waitingSince: new Date().toISOString(),
           });
+          this.reanalyze(item);
           if (next && !done) {
             const what = { done: "Terminó", waiting: "Te pregunta", failed: "Falló" }[r.status as "done" | "waiting" | "failed"];
             this.notices?.add(next, `run-${r.status}-${next.waitingSince}`, `T3 · ${run.projectName}`, `${what}: ${item.title}`);
@@ -159,6 +161,11 @@ export class Sync {
         this.fail(e);
       }
     }
+  }
+
+  /** The T3 session of a conversation item changed: the AI re-reads the conversation with it. */
+  private reanalyze(item: Item) {
+    if (item.conversation) this.engine?.conversations.retouch(item.id);
   }
 
   /** Sessions that wait on you and are not tied to an item get one agent item, closed when they stop waiting. */
