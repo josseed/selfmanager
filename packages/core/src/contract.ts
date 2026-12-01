@@ -404,3 +404,37 @@ export interface AreaUpdateReq { name?: string; pinned?: boolean }
 
 /** POST /topics/:id/area — move a topic to an area by hand (areaByUser = true); null = "Otros". Returns AgentMap. */
 export interface TopicAreaReq { areaId: string | null }
+
+// ---- Wave 10: searching T3 sessions ----------------------------------------------------------
+
+/**
+ * GET /agents/search?q=…&status=working|waiting|done|failed&limit=30 — T3 sessions of the active
+ * space (all ages) where EVERY word of `q` appears (case- and accent-insensitive) in its title,
+ * project, topic, digest (summary/keywords/area), last message or indexed content (the full
+ * thread, read-only, built in the background). Ranked: title/summary/topic matches before content
+ * matches, then most recent. Empty `q` returns the most recent sessions. Never calls the AI.
+ */
+export interface SessionHit {
+  session: SessionCard;
+  topicId: string | null;
+  topicName: string | null;
+  /** Where the best match is. */
+  field: "title" | "summary" | "topic" | "project" | "lastMessage" | "content";
+  /** ~160 chars around the match (content/lastMessage/summary), null when only the title matched. */
+  snippet: string | null;
+  /** Only in AI search: why the AI thinks this is the session. */
+  reason?: string;
+}
+
+export interface SessionSearchRes {
+  hits: SessionHit[];
+  /** Background content index progress for the active space. */
+  index: { indexed: number; total: number; running: boolean };
+}
+
+/**
+ * POST /agents/search/ai — "Buscar con IA" (only on the user's click): the AI reads the summaries
+ * of the best ~25 candidates (text matches first, then most recent) and returns the ones that fit
+ * the description, best first, each with a short `reason`. Returns SessionSearchRes. 409 without AI.
+ */
+export interface SessionAiSearchReq { q: string; status?: AgentSession["status"] }
