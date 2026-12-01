@@ -332,6 +332,11 @@ export class AnalysisEngine {
     return buildAnalysisView(this.store, spaceId, this.errors.get(spaceId) ?? null, this.providers);
   }
 
+  /** Loads T3's accounts once if they were never read, so the first view is not the fallback list. Never throws. */
+  async ensureProviders(): Promise<void> {
+    if (this.providersAt === Number.NEGATIVE_INFINITY) await this.refreshProviders();
+  }
+
   /** Reloads the provider/model list from the adapter (cached; never throws). */
   private refreshProviders(): Promise<void> {
     this.refreshing ??= (async () => {
