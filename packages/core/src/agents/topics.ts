@@ -10,7 +10,7 @@ import { join, sep } from "node:path";
 import { AIError } from "../ai/shared";
 import { MAX_FILE, MAX_FILES_TOTAL, MAX_SESSION_TEXT } from "../ai/prompts";
 import type { AI } from "../ai/types";
-import type { AgentMap, AreaUpdateReq, AreaView, MapProgress, SessionCard, TopicUpdateReq, TopicView } from "../contract";
+import type { AgentMap, AreaUpdateReq, AreaView, DuplicateView, MapProgress, SessionCard, TopicUpdateReq, TopicView } from "../contract";
 import type { AgentProject, AgentSession, Area, AnalysisRun, SessionAnalysis, SessionDigest, Topic } from "../model";
 import type { Store } from "../store";
 import { analysisProjectIds, buildAnalysisView, loadQueue, parseEntry, type AnalysisEngine } from "./analysis";
@@ -508,14 +508,18 @@ export class TopicEngine {
     const digests = new Map<string, SessionDigest>(store.list("sessionDigest", spaceId).map((d) => [d.id, d]));
     const analyses = new Map<string, SessionAnalysis>(store.list("sessionAnalysis", spaceId).map((a) => [a.id, a]));
     const runs = new Map<string, AnalysisRun>(store.list("analysisRun", spaceId).map((r) => [r.id, r]));
+    const merges = new Map(store.list("sessionMerge", spaceId).map((m) => [m.id, m]));
     return (s) => {
       const a = analyses.get(s.id);
+      const m = merges.get(s.id);
+      const into = m ? store.get("agentSession", m.into) : null;
       return {
         id: s.id, title: s.title, status: s.status, summary: digests.get(s.id)?.summary || s.lastMessage, projectId: s.projectId,
         projectName: names.get(s.projectId) ?? "", updatedAt: s.updatedAt, url: s.url, manual: sts.get(s.id)?.manual ?? false,
         analysis: a
           ? { verdict: a.verdict, reason: a.reason, evidence: a.evidence, nextStep: a.nextStep, analyzedAt: a.analyzedAt, url: runs.get(a.runId)?.url ?? "", dismissed: a.dismissed }
           : null,
+        mergedInto: m ? { id: m.into, title: into?.title ?? "otra sesión" } : null,
       };
     };
   }
@@ -542,11 +546,12 @@ export class TopicEngine {
     const areaIds = new Set(areaRows.map((a) => a.id));
     const views = topics.map((t): TopicView => {
       const list = by.get(t.id) ?? [];
+      const active = list.filter((c) => !c.mergedInto); // joined sessions no longer count
       const counts: TopicView["counts"] = {};
-      for (const c of list) counts[c.status] = (counts[c.status] ?? 0) + 1;
+      for (const c of active) counts[c.status] = (counts[c.status] ?? 0) + 1;
       const mine = [...runs.values()].filter((r) => r.topicId === t.id);
       const latest = mine.filter((r) => r.status === "done").sort((a, b) => (b.finishedAt ?? "").localeCompare(a.finishedAt ?? ""))[0];
-      const live = list.flatMap((c) => (c.analysis && !c.analysis.dismissed ? [c.analysis.verdict] : []));
+      const live = active.flatMap((c) => (c.analysis && !c.analysis.dismissed ? [c.analysis.verdict] : []));
       const working = mine.find((r) => r.status === "working");
       return {
         id: t.id, name: t.name, summary: t.summary, pinned: t.pinned, x: t.x, y: t.y, sessions: list, counts,
@@ -555,7 +560,7 @@ export class TopicEngine {
         analyzing: working ? { url: working.url } : null,
         queued: !working && queued.has(t.id),
         areaId: t.areaId && areaIds.has(t.areaId) ? t.areaId : null,
-        pulse: topicPulse(list, nowMs),
+        pulse: topicPulse(active, nowMs),
       };
     });
     views.sort((a, b) => b.pulse - a.pulse); // stable: ties keep creation order
@@ -568,7 +573,15 @@ export class TopicEngine {
     const analysis = this.analysis?.view(spaceId) ?? buildAnalysisView(store, spaceId, null);
     const unsortedRun = [...runs.values()].find((r) => r.topicId === null && r.status === "working");
     const unsortedAnalysis = { analyzing: unsortedRun ? { url: unsortedRun.url } : null, queued: !unsortedRun && queued.has("") };
-    return { topics: views, unsorted, areas: areaViews, unsortedAnalysis, progress: this.progress(spaceId), analysis };
+    const status = new Map(sessions.map((s) => [s.id, s.status]));
+    const duplicates = store.list("sessionDuplicate", spaceId)
+      .filter((d) => d.status === "open" && [d.a, d.b].every((id) => status.has(id) && status.get(id) !== "working" && !store.get("sessionMerge", id)))
+      .sort((x, y) => x.detectedAt.localeCompare(y.detectedAt) || x.id.localeCompare(y.id))
+      .map((d): DuplicateView => ({
+        id: d.id, topicId: d.topicId, a: d.a, b: d.b, reason: d.reason, keep: d.keep, detectedAt: d.detectedAt,
+        context: d.context ? { mode: d.context.mode, status: d.context.status, title: d.context.title, text: d.context.text, error: d.context.error, url: d.context.url } : null,
+      }));
+    return { topics: views, unsorted, areas: areaViews, unsortedAnalysis, progress: this.progress(spaceId), analysis, duplicates };
   }
 
   topicOf(spaceId: string, id: string): Topic | null {

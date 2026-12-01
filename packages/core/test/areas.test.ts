@@ -247,7 +247,7 @@ describe("corrida", () => {
 });
 
 const card = (status: AgentStatus, updatedAt: string, analysis?: { verdict: "olvidada" | "vigente"; dismissed: boolean }): SessionCard => ({
-  id: Math.random().toString(36), title: "t", status, summary: "", projectId: "p", projectName: "p", updatedAt, url: "u", manual: false,
+  id: Math.random().toString(36), title: "t", status, summary: "", projectId: "p", projectName: "p", updatedAt, url: "u", manual: false, mergedInto: null,
   analysis: analysis ? { verdict: analysis.verdict, reason: "", evidence: "", nextStep: "", analyzedAt: updatedAt, url: "", dismissed: analysis.dismissed } : null,
 });
 

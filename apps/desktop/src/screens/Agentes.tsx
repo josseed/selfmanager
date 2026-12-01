@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search } from "lucide-react";
-import type { AgentMap, AppState, SessionSearchRes, TopicView } from "../api";
+import type { AgentMap, AppState, DuplicateMergeReq, SessionSearchRes, TopicView } from "../api";
 import { mapApi } from "../api";
 import { SessionSearchResults, type AiState } from "@/components/agents/SessionSearchResults";
 import { statusParam, type StatusFilter } from "@/lib/sessionSearch";
@@ -44,8 +44,8 @@ const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 /** "Sin tema" shown as a pseudo topic so tiles and detail share one component. */
 function unsortedTopic(map: AgentMap): TopicView {
   const s = map.unsorted;
-  const forgotten = s.filter((c) => c.analysis?.verdict === "olvidada" && !c.analysis.dismissed).length;
-  const needless = s.filter((c) => c.analysis?.verdict === "innecesaria" && !c.analysis.dismissed).length;
+  const forgotten = s.filter((c) => c.analysis?.verdict === "olvidada" && !c.analysis.dismissed && !c.mergedInto).length;
+  const needless = s.filter((c) => c.analysis?.verdict === "innecesaria" && !c.analysis.dismissed && !c.mergedInto).length;
   return {
     id: UNSORTED_ID, name: "Sin tema", summary: "Más antiguas de 30 días o aún sin leer.", pinned: false, x: 0, y: 0,
     sessions: s, counts: countsOf(s), analysisSummary: null, analyzedAt: null,
@@ -163,7 +163,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
   }, [spaceId, load]);
 
   // Poll: fast while ordering or analysis runs, slow otherwise.
-  const busy = !!map && (map.progress.phase !== "idle" || map.analysis.running > 0);
+  const busy = !!map && (map.progress.phase !== "idle" || map.analysis.running > 0 || map.duplicates.some((d) => d.context?.status === "working"));
   useEffect(() => {
     const t = setInterval(() => void load(), busy ? POLL_BUSY_MS : POLL_IDLE_MS);
     return () => clearInterval(t);
@@ -181,7 +181,25 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
   }, [map, openTopicId, openTopic]);
 
   const hasSin = !!sin && sin.sessions.length > 0;
-  const toReview = useMemo(() => reviewCount(buildWorkList(topics, areas, hasSin ? sin : null)), [topics, areas, sin, hasSin]);
+  const duplicates = map?.duplicates ?? [];
+  const toReview = useMemo(() => reviewCount(buildWorkList(topics, areas, hasSin ? sin : null, duplicates)), [topics, areas, sin, hasSin, duplicates]);
+  // Duplicate actions throw so the dialog can show the error; the fresh map applies right away.
+  const apply = async (fn: () => Promise<AgentMap>) => { const res = await fn(); setMap(res); setError(null); return res; };
+  const dupActions = {
+    context: async (id: string, mode: "ai" | "raw") => { await apply(() => mapApi.duplicateContext(id, mode)); },
+    merge: async (id: string, body: DuplicateMergeReq) => {
+      const pair = fullMap?.duplicates.find((d) => d.id === id);
+      const res = await apply(() => mapApi.mergeDuplicate(id, body));
+      if ("keep" in body || !pair) return;
+      // "Unir y abrir": open the new session both were joined into.
+      const cards = [...res.topics.flatMap((t) => t.sessions), ...res.unsorted];
+      const into = cards.find((c) => c.id === pair.a)?.mergedInto?.id;
+      const url = cards.find((c) => c.id === into)?.url;
+      if (url) void openExternal(url);
+    },
+    reject: async (id: string, rejected: boolean) => { await apply(() => mapApi.rejectDuplicate(id, rejected)); },
+    undo: async (id: string) => { await apply(() => mapApi.undoDuplicate(id)); },
+  };
   const editArea = areas.find((a) => a.id === editAreaId) ?? null;
   const noProjects = state.agents.projects.length === 0;
   const label = map ? progressLabel(map.progress, map.analysis.running) : null;
@@ -281,6 +299,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
                 {view === "list" ? (
                   <WorkList
                     topics={topics} areas={areas} sin={hasSin ? sin : null} onOpenTopic={setOpenTopicId}
+                    duplicates={duplicates} aiReady={!!map.analysis.enabled && !!map.analysis.projectName} dupActions={dupActions}
                     onDismiss={(id, dismissed) => void run(() => mapApi.dismissSession(id, dismissed))}
                     onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
                   />

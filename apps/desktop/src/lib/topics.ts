@@ -14,6 +14,7 @@ const ORDER: SectionKey[] = ["atencion", "innecesarias", "encurso", "terminadas"
 
 export function sectionOf(c: SessionCard): SectionKey {
   const a = c.analysis;
+  if (c.mergedInto) return "terminadas";
   if (a?.dismissed) return "descartadas";
   if (a?.verdict === "olvidada") return "atencion";
   if (a?.verdict === "innecesaria") return "innecesarias";
@@ -48,9 +49,10 @@ export function liveState(counts: Counts): { label: string; tone: LiveTone } {
   return { label: "todo terminado", tone: "muted" };
 }
 
+/** Count per status; sessions joined into another one ("unida en …") no longer count. */
 export function countsOf(cards: SessionCard[]): Counts {
   const c: Counts = {};
-  for (const s of cards) c[s.status] = (c[s.status] ?? 0) + 1;
+  for (const s of cards) if (!s.mergedInto) c[s.status] = (c[s.status] ?? 0) + 1;
   return c;
 }
 
@@ -75,7 +77,7 @@ export function recentOnly(map: AgentMap, now: number, days = RECENT_DAYS): Agen
     return Number.isNaN(t) || t >= since;
   });
   const live = (cards: SessionCard[], v: "olvidada" | "innecesaria") =>
-    cards.filter((c) => c.analysis?.verdict === v && !c.analysis.dismissed).length;
+    cards.filter((c) => c.analysis?.verdict === v && !c.analysis.dismissed && !c.mergedInto).length;
   const topics = map.topics
     .map((t) => {
       const sessions = keep(t.sessions);

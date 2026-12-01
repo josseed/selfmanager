@@ -31,7 +31,7 @@ export function SessionRow({ card, open, onToggle, onDismiss, onMove, tag, actio
       >
         <StatusIcon status={card.status} />
         <span className="max-w-[42%] shrink-0 truncate font-medium">{card.title}</span>
-        <span className="min-w-0 flex-1 truncate text-muted-foreground">{a?.reason || card.summary}</span>
+        <span className="min-w-0 flex-1 truncate text-muted-foreground">{card.mergedInto ? `unida en «${card.mergedInto.title}»` : a?.reason || card.summary}</span>
         {tag ?? <span className="shrink-0 rounded border bg-muted px-1.5 text-[10.5px] text-muted-foreground">{card.projectName}</span>}
         <span className="w-[72px] shrink-0 text-right text-[11px] text-muted-foreground">{ago(card.updatedAt)}</span>
       </button>

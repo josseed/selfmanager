@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import type { AreaView, SessionCard, TopicView } from "@/api";
+import type { AreaView, DuplicateView, SessionCard, TopicView } from "@/api";
 import { buildWorkList, reviewCount, workKind } from "./workList";
 
 const NOW = Date.parse("2026-06-30T00:00:00Z");
 const day = (n: number) => new Date(NOW - n * 86_400_000).toISOString();
 
 type Verdict = NonNullable<SessionCard["analysis"]>["verdict"];
-const card = (id: string, status: SessionCard["status"], opts: { verdict?: Verdict; dismissed?: boolean; at?: string } = {}): SessionCard => ({
+const card = (id: string, status: SessionCard["status"], opts: { verdict?: Verdict; dismissed?: boolean; at?: string; into?: string } = {}): SessionCard => ({
   id, title: id, status, summary: "", projectId: "p", projectName: "p", updatedAt: opts.at ?? day(1), url: "https://x", manual: false,
+  mergedInto: opts.into ? { id: opts.into, title: opts.into } : null,
   analysis: opts.verdict ? { verdict: opts.verdict, reason: "", evidence: "", nextStep: "", analyzedAt: day(1), url: "https://a", dismissed: !!opts.dismissed } : null,
 });
 const topic = (id: string, sessions: SessionCard[]): TopicView => ({
@@ -26,6 +27,25 @@ test("workKind", () => {
   expect(workKind(card("a", "done"))).toBe("pending");
   expect(workKind(card("a", "done", { verdict: "terminada" }))).toBe("done");
   expect(workKind(card("a", "done", { verdict: "innecesaria" }))).toBe("done");
+  expect(workKind(card("a", "waiting", { into: "z" }))).toBe("merged");
+  expect(workKind(card("a", "working", { into: "z" }))).toBe("working");
+});
+
+const dup = (a: string, b: string): DuplicateView => ({ id: `${a}|${b}`, topicId: "t1", a, b, reason: "", keep: null, detectedAt: day(0), context: null });
+
+test("duplicate pairs: older first, their sessions leave the other groups, merged go to done", () => {
+  const t1 = topic("t1", [
+    card("x", "done", { verdict: "olvidada", at: day(2) }),
+    card("y", "waiting", { at: day(9) }),
+    card("z", "waiting", { at: day(1) }),
+    card("m", "done", { into: "z", at: day(3) }),
+  ]);
+  const l = buildWorkList([t1], [], null, [dup("x", "y"), dup("y", "z"), dup("x", "gone")]);
+  expect(l.review.duplicates.map((p) => [p.older.card.id, p.newer.card.id])).toEqual([["y", "x"]]);
+  expect(l.review.waiting.map((i) => i.card.id)).toEqual(["z"]);
+  expect(l.review.olvidadas).toEqual([]);
+  expect(l.done.map((i) => i.card.id)).toEqual(["m"]);
+  expect(reviewCount(l)).toBe(2);
 });
 
 test("buildWorkList groups, sorts and attaches topic and area", () => {
@@ -55,7 +75,7 @@ test("buildWorkList filters by area", () => {
   const t1 = topic("t1", [card("a", "waiting")]);
   const t2 = topic("t2", [card("b", "waiting")]);
   const areas = [area("A", ["t1"])];
-  expect(buildWorkList([t1, t2], areas, null, "A").review.waiting.map((i) => i.card.id)).toEqual(["a"]);
-  expect(buildWorkList([t1, t2], areas, null, null).review.waiting.map((i) => i.card.id)).toEqual(["b"]);
+  expect(buildWorkList([t1, t2], areas, null, [], "A").review.waiting.map((i) => i.card.id)).toEqual(["a"]);
+  expect(buildWorkList([t1, t2], areas, null, [], null).review.waiting.map((i) => i.card.id)).toEqual(["b"]);
   expect(buildWorkList([t1, t2], areas, null).review.waiting).toHaveLength(2);
 });

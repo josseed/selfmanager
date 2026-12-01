@@ -14,7 +14,7 @@ export function sizeClass(sessions: number): CardSize {
 export type DotState = "working" | "attention" | "idle";
 
 export function dotOf(c: SessionCard): DotState {
-  if (c.analysis?.dismissed) return "idle";
+  if (c.analysis?.dismissed || c.mergedInto) return "idle";
   if (c.status === "working") return "working";
   if (c.status === "waiting" || c.status === "failed" || c.analysis?.verdict === "olvidada") return "attention";
   return "idle";
