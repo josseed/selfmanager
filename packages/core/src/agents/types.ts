@@ -1,4 +1,4 @@
-import type { AgentProject, AgentSession, AgentStatus } from "../model";
+import type { AgentProject, AgentSession, AgentStatus, ThreadUsage } from "../model";
 
 export interface Detection {
   installed: boolean;
@@ -56,6 +56,8 @@ export interface AgentAdapter {
   listModels?(): Promise<ProviderModels[]>;
   /** Read-only: pull request URLs T3 knows for a thread. Best effort. */
   pullRequests?(sessionId: string): Promise<string[]>;
+  /** Read-only: what a finished thread consumed (from T3's provider log). Best effort: null when unknown, never throws. */
+  usage?(threadId: string): Promise<ThreadUsage | null>;
   get(sessionId: string): Promise<{ status: AgentStatus; lastReply: string | null; url: string }>;
 }
 

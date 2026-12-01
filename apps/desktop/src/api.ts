@@ -10,7 +10,7 @@ import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
-  LiveAccountReq, SessionSearchRes, SessionAiSearchReq,
+  LiveAccountReq, SessionSearchRes, SessionAiSearchReq, UsageView,
 } from "@selfmanager/core/src/contract";
 
 export type {
@@ -49,7 +49,10 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: "POST", body });
 const enc = encodeURIComponent;
 
+export type { UsageView };
+
 export const api = {
+  usage: (days: number) => call<UsageView>(`/usage?days=${days}`),
   state: () => call<AppState>("/state"),
   switchSpace: (id: string) => post<AppState>("/space", { id }),
   createSpace: (body: CreateSpaceReq) => post<AppState>("/spaces", body),

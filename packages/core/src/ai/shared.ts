@@ -71,6 +71,33 @@ export interface BackendRequest {
   /** When set, the backend must return the JSON text of an object matching it. */
   schema?: object;
   timeoutMs: number;
+  /** Which createAI operation asks ("classify", "draft"…); only used to record usage. */
+  operation?: string;
+  /** The backend calls this with what the CLI reported, even when the call then fails. */
+  onUsage?: (u: CliUsage) => void;
+}
+
+/** What a CLI run consumed. Every field is null when the CLI does not say. */
+export interface CliUsage {
+  model: string | null;
+  durationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  costUsd: number | null;
+}
+
+/** One finished call, for the usage log. Never carries prompt or response text. */
+export interface CliCall {
+  operation: string;
+  tier: Tier;
+  ok: boolean;
+  /** Short fixed text when it failed. */
+  error: string | null;
+  usage: CliUsage | null;
+  /** Wall-clock time of the call (used when the CLI reports no duration). */
+  wallMs: number;
 }
 
 export interface Backend {
@@ -120,12 +147,28 @@ function unfence(text: string): string {
 
 type Parsed = { verdict?: Verdict; title: string; asksSomething: boolean };
 
-export function createAI(rawBackend: Backend): AI {
+export function createAI(rawBackend: Backend, opts: { record?: (c: CliCall) => void } = {}): AI {
   const backend: Backend = {
     ready: () => rawBackend.ready(),
     async run(req) {
-      const text = await rawBackend.run(req);
-      if (looksLeaked(text)) throw new AIError(SUSPICIOUS_OUTPUT);
+      const started = Date.now();
+      let usage: CliUsage | null = null;
+      const finish = (ok: boolean, error: string | null) => {
+        try {
+          if (req.operation) opts.record?.({ operation: req.operation, tier: req.tier, ok, error, usage, wallMs: Date.now() - started });
+        } catch {
+          /* recording never breaks the call */
+        }
+      };
+      let text: string;
+      try {
+        text = await rawBackend.run({ ...req, onUsage: (u) => (usage = u) });
+        if (looksLeaked(text)) throw new AIError(SUSPICIOUS_OUTPUT);
+      } catch (e) {
+        finish(false, e instanceof AIError ? e.message.slice(0, 120) : "Error de IA");
+        throw e;
+      }
+      finish(true, null);
       return text;
     },
   };
@@ -150,8 +193,10 @@ export function createAI(rawBackend: Backend): AI {
     system: string,
     schema: object,
     withVerdict: boolean,
+    operation: string,
   ): Promise<Map<string, Parsed>> {
     const text = await backend.run({
+      operation,
       tier: "fast",
       system,
       user: `${head}\n\n${messagesBlock(batch)}`,
@@ -185,7 +230,7 @@ export function createAI(rawBackend: Backend): AI {
     const head = `<yo>${esc(me)}</yo>\n<regla monitor="${esc(monitor.name)}">${esc(monitor.rule)}</regla>`;
     const result: Classification[] = [];
     for (const batch of chunks(messages)) {
-      const got = await run(batch, head, CLASSIFY_SYSTEM, CLASSIFY_SCHEMA, true);
+      const got = await run(batch, head, CLASSIFY_SYSTEM, CLASSIFY_SCHEMA, true, "classify");
       for (const m of batch) {
         const g = got.get(m.id);
         // Missing/invalid model output degrades to "doubt" so the user still looks at it.
@@ -203,7 +248,7 @@ export function createAI(rawBackend: Backend): AI {
     const head = `<yo>${esc(me)}</yo>`;
     const result: Omit<Classification, "verdict">[] = [];
     for (const batch of chunks(messages)) {
-      const got = await run(batch, head, SUMMARIZE_SYSTEM, SUMMARIZE_SCHEMA, false);
+      const got = await run(batch, head, SUMMARIZE_SYSTEM, SUMMARIZE_SCHEMA, false, "summarize");
       for (const m of batch) {
         const g = got.get(m.id);
         result.push(
@@ -234,6 +279,7 @@ export function createAI(rawBackend: Backend): AI {
 
   async function draft(item: Item, thread: Message[], me: string): Promise<string> {
     const text = await backend.run({
+      operation: "draft",
       tier: "smart",
       system: DRAFT_SYSTEM,
       user: `<yo>${esc(me)}</yo>\n${itemBlock(item, thread)}\n\n<tarea>Escribe el borrador de respuesta del usuario al último mensaje que le corresponde.</tarea>`,
@@ -244,6 +290,7 @@ export function createAI(rawBackend: Backend): AI {
 
   async function agentPrompt(item: Item, thread: Message[]): Promise<string> {
     const text = await backend.run({
+      operation: "agentPrompt",
       tier: "smart",
       system: AGENT_SYSTEM,
       user: `${itemBlock(item, thread)}\n\n<tarea>Escribe la instrucción para el agente de código.</tarea>`,
@@ -274,7 +321,7 @@ export function createAI(rawBackend: Backend): AI {
   }
 
   async function brief(project: BriefInput): Promise<string> {
-    const text = await backend.run({ tier: "smart", system: BRIEF_SYSTEM, user: briefUser(project), timeoutMs: DRAFT_TIMEOUT_MS });
+    const text = await backend.run({ operation: "brief", tier: "smart", system: BRIEF_SYSTEM, user: briefUser(project), timeoutMs: DRAFT_TIMEOUT_MS });
     return text.trim().slice(0, MAX_BRIEF);
   }
 
@@ -283,6 +330,7 @@ export function createAI(rawBackend: Backend): AI {
     for (let i = 0; i < sessions.length; i += DIGEST_BATCH) {
       const batch = sessions.slice(i, i + DIGEST_BATCH);
       const text = await backend.run({
+        operation: "digest",
         tier: "fast",
         system: DIGEST_SYSTEM,
         user: `${briefsBlock(briefs)}\n\n<sesiones>\n${batch.map(sessionBlock).join("\n")}\n</sesiones>\n\n${DIGEST_TASK}`,
@@ -321,6 +369,7 @@ export function createAI(rawBackend: Backend): AI {
       )
       .join("\n");
     const text = await backend.run({
+      operation: "cluster",
       tier: "smart",
       system: CLUSTER_SYSTEM,
       user: `${briefsBlock(input.briefs)}\n\n<temas-actuales>\n${topicsBlock}\n</temas-actuales>\n\n<fijas>\n${fixedBlock}\n</fijas>\n\n<sesiones>\n${sessions}\n</sesiones>\n\n${CLUSTER_TASK}`,
@@ -355,6 +404,7 @@ export function createAI(rawBackend: Backend): AI {
       .join("\n");
     const fixedBlock = input.fixed.map((f) => `<fijo tema="${esc(f.topicId)}" area="${esc(f.areaId)}" />`).join("\n");
     const text = await backend.run({
+      operation: "areas",
       tier: "smart",
       system: AREAS_SYSTEM,
       user: `${briefsBlock(input.briefs)}\n\n<temas>\n${topicsBlock}\n</temas>\n\n<areas-actuales>\n${areasBlock}\n</areas-actuales>\n\n<fijos>\n${fixedBlock}\n</fijos>\n\n${AREAS_TASK}`,
@@ -390,6 +440,7 @@ export function createAI(rawBackend: Backend): AI {
     for (let i = 0; i < conversations.length; i += ANALYZE_BATCH) {
       const batch = conversations.slice(i, i + ANALYZE_BATCH);
       const text = await backend.run({
+        operation: "analyze",
         tier: "smart",
         system: ANALYZE_SYSTEM,
         user: `${head}\n\n${batch.map(conversationBlock).join("\n\n")}\n\n${ANALYZE_TASK}`,
@@ -422,6 +473,7 @@ export function createAI(rawBackend: Backend): AI {
   async function findSessions(query: string, candidates: FindCandidate[]): Promise<FindOutput[]> {
     if (!candidates.length) return [];
     const text = await backend.run({
+      operation: "findSessions",
       tier: "fast",
       system: FIND_SYSTEM,
       user: findUser(query, candidates),

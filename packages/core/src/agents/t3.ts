@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readdirSync, readFileSync, readSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
-import type { AgentProject, AgentSession, AgentStatus } from "../model";
+import type { AgentProject, AgentSession, AgentStatus, ThreadUsage } from "../model";
 import type { AgentAdapter, Detection, AgentModel, EffortOptions, ProviderModels } from "./types";
 
 // T3 adapter. Phase 0 only detects T3; sessions, sending and replies arrive in phase 1
@@ -49,9 +49,87 @@ export interface T3Options {
   /** T3's settings.json (provider instances = accounts) and model manifest. */
   settings?: string;
   manifest?: string;
+  /** T3's provider event logs (default ~/.t3/userdata/logs/provider). */
+  logsDir?: string;
 }
 
 type Json = Record<string, unknown>;
+
+export const T3_LOGS = join(homedir(), ".t3/userdata/logs/provider");
+const LOG_TAIL_BYTES = 2_000_000;
+
+/** Last `max` bytes of a file as text ("" when unreadable). */
+function tail(path: string, max: number): string {
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size;
+    const len = Math.min(size, max);
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, size - len);
+    return buf.toString("utf8");
+  } catch {
+    return "";
+  } finally {
+    if (fd !== null) closeSync(fd);
+  }
+}
+
+const num = (m: RegExpMatchArray | null): number | null => {
+  const v = m ? Number(m[1]) : NaN;
+  return Number.isFinite(v) ? v : null;
+};
+/** Matches a JSON key whether the log line is raw JSON or JSON escaped inside a string. */
+const key = (k: string, value: string) => new RegExp(`\\\\?"${k}\\\\?":\\s*${value}`, "g");
+
+function last(text: string, re: RegExp): RegExpMatchArray | null {
+  let m: RegExpMatchArray | null = null;
+  for (const x of text.matchAll(re)) m = x;
+  return m;
+}
+
+/**
+ * Reads the final result event of a T3 provider log: the LAST total_cost_usd, and the duration,
+ * turns, usage and model that sit around it. Everything is optional; returns null when no cost
+ * line exists at all.
+ */
+export function parseThreadUsage(text: string): ThreadUsage | null {
+  const cost = last(text, key("total_cost_usd", "([0-9.eE+-]+)"));
+  if (!cost || cost.index === undefined) return null;
+  const before = text.slice(Math.max(0, cost.index - 800), cost.index);
+  // The result event can carry a long modelUsage/iterations block: duration_ms may come ~7 KB after the cost.
+  const after = text.slice(cost.index, cost.index + 16000);
+  // Top-level usage comes before its nested "iterations", so the first match after the cost is the total.
+  const first = (re: RegExp) => after.match(new RegExp(re.source));
+  const model = /\\?"modelUsage\\?":\s*\{\s*\\?"([^"\\]+)\\?"/.exec(after);
+  return {
+    costUsd: num(cost),
+    durationMs: num(last(before, key("duration_ms", "(\\d+)")) ?? first(key("duration_ms", "(\\d+)"))),
+    numTurns: num(last(before, key("num_turns", "(\\d+)")) ?? first(key("num_turns", "(\\d+)"))),
+    inputTokens: num(first(key("input_tokens", "(\\d+)"))),
+    outputTokens: num(first(key("output_tokens", "(\\d+)"))),
+    cacheReadTokens: num(first(key("cache_read_input_tokens", "(\\d+)"))),
+    cacheWriteTokens: num(first(key("cache_creation_input_tokens", "(\\d+)"))),
+    model: model ? model[1] : null,
+    provider: /provider-instance:([A-Za-z0-9._-]+):thread:/.exec(text)?.[1] ?? null,
+  };
+}
+
+/** Usage of a thread from `events.<id with ":" → "-">.log` (and its rotated copies). Never throws. */
+export function readThreadUsage(logsDir: string, threadId: string): ThreadUsage | null {
+  try {
+    const base = `events.${threadId.replaceAll(":", "-").replace(/[^A-Za-z0-9._-]/g, "_")}.log`;
+    for (const suffix of ["", ".1", ".2"]) {
+      const file = join(logsDir, base + suffix);
+      if (!existsSync(file)) continue;
+      const u = parseThreadUsage(tail(file, LOG_TAIL_BYTES));
+      if (u) return u;
+    }
+  } catch {
+    /* best effort */
+  }
+  return null;
+}
 
 async function run(cli: string, args: string[], stdin: string | undefined, timeoutMs: number): Promise<string> {
   let proc: ReturnType<typeof Bun.spawn>;
@@ -391,6 +469,9 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
     },
     async listModels() {
       return readAccounts(dbPath, opts.settings ?? T3_SETTINGS, opts.manifest ?? T3_MANIFEST);
+    },
+    async usage(threadId) {
+      return readThreadUsage(opts.logsDir ?? T3_LOGS, threadId);
     },
     async pullRequests(sessionId) {
       return readPullRequests(dbPath, sessionId);

@@ -3,6 +3,7 @@
 // delimited blocks and the model is told so. No AI output ever triggers a send: drafts are
 // only shown to the user.
 import type { AiChoice, AiProviderView } from "../contract";
+import type { CliCall } from "./shared";
 import type { ConvRef, ConvStatus, Correction, Item, Message, Monitor, Verdict } from "../model";
 
 export interface Classification {
@@ -153,5 +154,6 @@ export interface FindOutput {
 export interface AiHost {
   /** Installed CLIs and their accounts (cached ~60 s unless forced). */
   providers(force?: boolean): Promise<AiProviderView[]>;
-  forChoice(choice: AiChoice): AI;
+  /** `record` is called after every call of the returned AI (see CliCall in shared.ts). */
+  forChoice(choice: AiChoice, record?: (call: CliCall) => void): AI;
 }

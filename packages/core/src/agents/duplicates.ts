@@ -5,7 +5,8 @@
 // Nothing is ever deleted in T3. Errors are short fixed texts, never thread contents.
 import type { AgentSession, MergeContext, SessionDuplicate } from "../model";
 import type { Store } from "../store";
-import { AnalysisError, type AnalysisEngine } from "./analysis";
+import { recordThread } from "../usage";
+import { AnalysisError, loadSettings, type AnalysisEngine } from "./analysis";
 import type { AgentAdapter } from "./types";
 
 const STALE_CONTEXT_MS = 60 * 60_000;
@@ -166,25 +167,42 @@ export class DuplicateEngine {
   /** Follows the context threads. Never throws. */
   async poll(): Promise<void> {
     for (const d of this.store.list("sessionDuplicate").filter((x) => x.context?.status === "working" && x.context.threadId)) {
-      const c = d.context!;
-      const fail = (error: string) => this.setContext(d.id, { ...c, status: "failed", error });
-      let r: Awaited<ReturnType<AgentAdapter["get"]>>;
-      try {
-        r = await this.adapter.get(c.threadId!);
-      } catch {
-        if (Date.parse(c.startedAt) < this.now() - STALE_CONTEXT_MS) fail("La preparación tardó demasiado");
-        continue;
-      }
-      if (this.store.get("sessionDuplicate", d.id)?.context?.status !== "working") continue;
-      if (r.status === "working") {
-        if (Date.parse(c.startedAt) < this.now() - STALE_CONTEXT_MS) fail("La preparación tardó demasiado");
-      } else if (r.status === "waiting") fail("La preparación hizo una pregunta y no puede seguir");
-      else if (r.status === "failed") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? "El thread de preparación falló en T3");
-      else {
-        const parsed = parseContextReply(r.lastReply);
-        if (typeof parsed === "string") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? parsed);
-        else this.setContext(d.id, { ...c, status: "done", title: parsed.title, text: parsed.text, error: null });
-      }
+      await this.pollOne(d);
+      await this.track(d.id);
+    }
+  }
+
+  /** A finished context thread (done or failed) writes one usage event, read from T3's log. Idempotent. */
+  private async track(dupId: string): Promise<void> {
+    const d = this.store.get("sessionDuplicate", dupId);
+    const c = d?.context;
+    if (!d || !c || c.mode !== "ai" || !c.threadId || c.status === "working") return;
+    const m = loadSettings(this.store, d.spaceId).model;
+    await recordThread(this.store, this.adapter, {
+      id: `mergeContext:${c.threadId}`, spaceId: d.spaceId, at: this.iso(), operation: "mergeContext", provider: m.provider, effort: m.effort ?? null,
+      threadId: c.threadId, url: c.url, ok: c.status === "done", error: c.status === "done" ? null : c.error,
+    }, this.now());
+  }
+
+  private async pollOne(d: SessionDuplicate): Promise<void> {
+    const c = d.context!;
+    const fail = (error: string) => this.setContext(d.id, { ...c, status: "failed", error });
+    let r: Awaited<ReturnType<AgentAdapter["get"]>>;
+    try {
+      r = await this.adapter.get(c.threadId!);
+    } catch {
+      if (Date.parse(c.startedAt) < this.now() - STALE_CONTEXT_MS) fail("La preparación tardó demasiado");
+      return;
+    }
+    if (this.store.get("sessionDuplicate", d.id)?.context?.status !== "working") return;
+    if (r.status === "working") {
+      if (Date.parse(c.startedAt) < this.now() - STALE_CONTEXT_MS) fail("La preparación tardó demasiado");
+    } else if (r.status === "waiting") fail("La preparación hizo una pregunta y no puede seguir");
+    else if (r.status === "failed") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? "El thread de preparación falló en T3");
+    else {
+      const parsed = parseContextReply(r.lastReply);
+      if (typeof parsed === "string") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? parsed);
+      else this.setContext(d.id, { ...c, status: "done", title: parsed.title, text: parsed.text, error: null });
     }
   }
 
@@ -214,6 +232,11 @@ export class DuplicateEngine {
       } catch {
         throw new AnalysisError(409, "No se pudo crear la sesión nueva en T3");
       }
+      // The new session is the user's own work: recorded apart ("mergeSession"), usage unknown yet.
+      await recordThread(this.store, this.adapter, {
+        id: `mergeSession:${started.id}`, spaceId, at: this.iso(), operation: "mergeSession", provider: "t3", effort: null,
+        threadId: started.id, url: started.url || null, ok: true, error: null, noUsage: true,
+      }, this.now());
       this.store.put("agentSession", { ...started, projectId: newer.projectId });
       const topic = p.dup.topicId && this.store.get("topic", p.dup.topicId) ? p.dup.topicId : "";
       this.store.put("sessionTopic", { id: started.id, spaceId, topicId: topic, manual: true });

@@ -304,6 +304,8 @@ export interface AnalysisRun {
   error: string | null;
   /** Topic summary returned by the analysis. */
   topicSummary: string | null;
+  /** Account (T3 provider instance), model and effort the thread was started with (runs before this field: unknown). */
+  model?: { provider: string; model: string; effort?: string };
 }
 
 /** Context for the new session of a merge ("Unir… → crear sesión nueva"). */
@@ -388,4 +390,49 @@ export interface FollowUp {
   status: "esperando" | "respondio" | "vencido";
   /** The first answer, when status is "respondio". */
   reply?: Message | null;
+}
+
+// ---- Uso: how much AI Self Manager consumes ----------------------------------------------------
+
+/** One AI call (CLI) or one T3 thread, recorded locally. NEVER holds prompt or response text. */
+export interface UsageEvent {
+  id: Id;
+  /** null = not tied to a space (global). */
+  spaceId: Id | null;
+  at: string;
+  source: "cli" | "t3";
+  /** "classify", "analysis", "mergeContext", "mergeSession"… (see usage.ts). */
+  operation: string;
+  /** "claude" | "codex" for CLI calls; the T3 provider instance id for threads. */
+  provider: string;
+  /** Config folder (CLI) or T3 instance display name; null when unknown. */
+  account: string | null;
+  model: string | null;
+  effort: string | null;
+  tier: "fast" | "smart" | null;
+  durationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  costUsd: number | null;
+  ok: boolean;
+  /** Short fixed text only. */
+  error: string | null;
+  threadId: string | null;
+  url: string | null;
+}
+
+/** What a T3 thread reports in its provider log (best effort; every field may be missing). */
+export interface ThreadUsage {
+  costUsd: number | null;
+  durationMs: number | null;
+  numTurns: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  cacheWriteTokens: number | null;
+  model: string | null;
+  /** T3 provider instance (account) the thread ran with, from the log's provider session id. */
+  provider?: string | null;
 }

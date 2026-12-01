@@ -4,7 +4,7 @@ import { createClaudeBackend } from "./claude-code";
 import { createCodexBackend } from "./codex";
 import type { Runner } from "./cli";
 import { createDetector, type Detector } from "./detect";
-import { createAI } from "./shared";
+import { createAI, type CliCall } from "./shared";
 import type { AI, AiHost } from "./types";
 
 export function createAiHost(o: { runner?: Runner; detector?: Detector; home?: string } = {}): AiHost {
@@ -12,13 +12,14 @@ export function createAiHost(o: { runner?: Runner; detector?: Detector; home?: s
   const providers = (force?: boolean) => detector.providers(force);
   return {
     providers,
-    forChoice(choice: AiChoice): AI {
+    forChoice(choice: AiChoice, record?: (call: CliCall) => void): AI {
       const ready = async () => {
         const p = (await providers()).find((x) => x.provider === choice.provider);
         return Boolean(p?.installed && p.accounts.some((a) => a.account === choice.account && a.loggedIn));
       };
       const opts = { account: choice.account, runner: o.runner, home: o.home, ready };
-      return createAI(choice.provider === "claude" ? createClaudeBackend(opts) : createCodexBackend(opts));
+      const backend = choice.provider === "claude" ? createClaudeBackend(opts) : createCodexBackend(opts);
+      return createAI(backend, { record });
     },
   };
 }
