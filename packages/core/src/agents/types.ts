@@ -17,11 +17,17 @@ export interface AgentModel {
   model: string;
 }
 
-/** A T3 provider instance and the models seen for it. */
+/** A T3 provider instance (an account: Claude, Codex…) and its models. */
 export interface ProviderModels {
   id: string;
   name: string;
   models: string[];
+  /** Driver of the instance ("claudeAgent", "codex"…); same as id for T3's built-in instances. */
+  driver?: string;
+  /** Account folder of a configured instance (e.g. ~/.claude-josseed); null for the built-in one. */
+  home?: string | null;
+  /** T3's built-in instance of the driver (not an account the user configured in T3). */
+  builtin?: boolean;
 }
 
 export interface AgentAdapter {

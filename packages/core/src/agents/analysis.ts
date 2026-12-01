@@ -43,6 +43,9 @@ function migrateModel(v: unknown): AgentModel {
 const VERDICTS: AnalysisVerdict[] = ["terminada", "vigente", "innecesaria", "olvidada"];
 const LIMITS = { topicSummary: 400, reason: 200, evidence: 300, nextStep: 160 };
 
+/** The agent's reply says its account ran out of usage (Claude weekly limit, Codex quota…). */
+export const LIMIT_REPLY = /\b(hit|reached|exceeded)\b[^.\n]{0,40}\blimit\b|usage limit|rate limit|quota|out of (credits|extra usage)|credit balance is too low/i;
+
 /** Error with the HTTP status the route should answer. Messages are fixed Spanish texts. */
 export class AnalysisError extends Error {
   constructor(readonly status: 400 | 409, message: string) {
@@ -640,6 +643,14 @@ export class AnalysisEngine {
     ].join("\n");
   }
 
+  /** Fixed text for a thread that stopped because the space's analysis account has no usage left; null otherwise. */
+  limitError(spaceId: string, reply: string | null): string | null {
+    if (!reply || !LIMIT_REPLY.test(reply.slice(0, 400))) return null;
+    const id = loadSettings(this.store, spaceId).model.provider;
+    const name = this.providers.find((p) => p.id === id)?.name ?? id;
+    return `La cuenta «${name}» llegó a su límite de uso. Elige otra cuenta en Ajustes → Análisis de sesiones.`;
+  }
+
   // ---- following the threads -----------------------------------------------------------------
 
   /** Called by the sync loop: follows working threads and, every ~30 min, launches what is due. Never throws. */
@@ -707,7 +718,7 @@ export class AnalysisEngine {
         if (Date.parse(run.startedAt) < this.now() - STALE_RUN_MS) this.fail(run, "El análisis tardó demasiado");
         else this.errors.set(run.spaceId, null);
       } else if (r.status === "waiting") this.fail(run, "El análisis hizo una pregunta y no puede seguir");
-      else if (r.status === "failed") this.fail(run, "El thread de análisis falló en T3");
+      else if (r.status === "failed") this.fail(run, this.limitError(run.spaceId, r.lastReply) ?? "El thread de análisis falló en T3");
       else this.complete(run, r.lastReply);
     }
   }
@@ -720,7 +731,7 @@ export class AnalysisEngine {
 
   private complete(run: AnalysisRun, reply: string | null) {
     const parsed = parseReply(reply, new Set(run.sessionIds));
-    if (typeof parsed === "string") return this.fail(run, parsed);
+    if (typeof parsed === "string") return this.fail(run, this.limitError(run.spaceId, reply) ?? parsed);
     let snap: Record<string, string> = {};
     try {
       snap = JSON.parse(this.store.getSetting(snapKey(run.id)) ?? "{}") as Record<string, string>;

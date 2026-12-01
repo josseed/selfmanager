@@ -355,8 +355,11 @@ export interface AnalysisView {
   /** Suggested default (root of the space's main T3 project). */
   suggestedContextPath: string | null;
   model: { provider: string; model: string };
-  /** T3 providers and the models they offer (from T3's own state; defaults when unreadable). */
-  providers: { id: string; name: string; models: string[] }[];
+  /**
+   * Accounts T3 can run the analysis with (provider instances: the ones configured in T3 with their own
+   * account folder, then T3's built-in ones) and their models. Defaults when T3's state is unreadable.
+   */
+  providers: { id: string; name: string; models: string[]; driver?: string; home?: string | null; builtin?: boolean }[];
   /** T3 project "<espacio>-analisis" once created (link to open it is not needed). */
   projectName: string | null;
   /** Analysis threads running now. */

@@ -46,6 +46,9 @@ export interface T3Options {
   timeoutMs?: number;
   /** Timeout for `thread start`, which can take a while. */
   startTimeoutMs?: number;
+  /** T3's settings.json (provider instances = accounts) and model manifest. */
+  settings?: string;
+  manifest?: string;
 }
 
 type Json = Record<string, unknown>;
@@ -191,6 +194,60 @@ export function readModels(dbPath: string): ProviderModels[] {
   }
 }
 
+export const T3_SETTINGS = join(homedir(), ".t3/userdata/settings.json");
+export const T3_MANIFEST = join(homedir(), ".t3/userdata/model-manifest.json");
+const DRIVER_NAMES: Record<string, string> = { claudeAgent: "Claude", codex: "Codex", antigravity: "Gemini" };
+
+const readJson = (path: string): Json | null => {
+  try {
+    const v = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return v && typeof v === "object" && !Array.isArray(v) ? (v as Json) : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Accounts T3 can run threads with: the provider instances configured in T3's settings (each with its
+ * own account folder) first, then T3's built-in instance of each driver. Models: the driver's current
+ * models from T3's manifest, most used first (by that instance, else by the driver).
+ * Falls back to readModels (instances seen in threads) when T3's settings are unreadable.
+ */
+export function readAccounts(dbPath: string, settingsPath = T3_SETTINGS, manifestPath = T3_MANIFEST): ProviderModels[] {
+  const seen = readModels(dbPath);
+  const seenModels = new Map(seen.filter((p) => p !== DEFAULT_PROVIDERS.find((d) => d.id === p.id)).map((p) => [p.id, p.models]));
+  const instances = readJson(settingsPath)?.providerInstances;
+  if (!instances || typeof instances !== "object") return seen;
+  const manifest = readJson(manifestPath)?.manifest as Json | undefined;
+  const current = (manifest?.currentModels ?? {}) as Record<string, unknown>;
+  const modelsFor = (id: string, driver: string) => {
+    const cur = Array.isArray(current[driver]) ? (current[driver] as unknown[]).filter((m): m is string => typeof m === "string" && SLUG.test(m)) : [];
+    const mine = seenModels.get(id) ?? [];
+    if (!cur.length) return mine.length ? mine : seenModels.get(driver) ?? DEFAULT_PROVIDERS.find((d) => d.id === driver)?.models ?? [];
+    // Usage of this instance first, then of the driver, then the manifest's order.
+    const used = [...mine, ...(seenModels.get(driver) ?? [])].filter((m) => cur.includes(m));
+    const rank = (m: string) => (used.includes(m) ? used.indexOf(m) : used.length + cur.indexOf(m));
+    return [...cur].sort((x, y) => rank(x) - rank(y)); // only T3's current models, most used first
+  };
+  const out: ProviderModels[] = [];
+  for (const [id, raw] of Object.entries(instances as Json)) {
+    const o = raw as Json;
+    if (!SLUG.test(id) || !o || typeof o !== "object" || o.enabled === false || typeof o.driver !== "string" || !SLUG.test(o.driver)) continue;
+    const cfg = (o.config && typeof o.config === "object" ? o.config : {}) as Json;
+    const home = str(cfg.homePath) || str(cfg.shadowHomePath) || null;
+    const models = modelsFor(id, o.driver);
+    if (!models.length) continue;
+    out.push({ id, name: str(o.displayName) || id, models, driver: o.driver, home, builtin: false });
+  }
+  const used = (p: ProviderModels) => (seenModels.has(p.id) ? seen.findIndex((x) => x.id === p.id) : Infinity);
+  out.sort((a, b) => used(a) - used(b) || a.name.localeCompare(b.name));
+  for (const driver of ["claudeAgent", "codex"]) {
+    const models = modelsFor(driver, driver);
+    if (models.length) out.push({ id: driver, name: `${DRIVER_NAMES[driver]} (predeterminada de T3)`, models, driver, home: null, builtin: true });
+  }
+  return out;
+}
+
 function readPullRequests(dbPath: string, threadId: string): string[] {
   let db: Database | undefined;
   try {
@@ -305,7 +362,7 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
       throw new Error("T3 no mostró el proyecto de análisis después de crearlo");
     },
     async listModels() {
-      return readModels(dbPath);
+      return readAccounts(dbPath, opts.settings ?? T3_SETTINGS, opts.manifest ?? T3_MANIFEST);
     },
     async pullRequests(sessionId) {
       return readPullRequests(dbPath, sessionId);
