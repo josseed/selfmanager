@@ -8,6 +8,7 @@ import { addBusinessHours } from "./business-hours";
 import type { ConnectorRegistry } from "./connectors/registry";
 import { plainText } from "./connectors/slack-text";
 import type { MessageConnector } from "./connectors/types";
+import type { MonitorFailure } from "./contract";
 import type { Account, ConvRef, ConvStatus, Conversation, Correction, FollowUp, Item, Message, Monitor } from "./model";
 import type { Notices } from "./notices";
 import type { Store } from "./store";
@@ -39,6 +40,7 @@ const CLOSED_WINDOW_MS = 3 * 24 * 3_600_000;
 const REFRESH_LIMIT = 3;
 const AGENT_REPLY_MAX = 1500;
 const MAX_ATTEMPTS = 3;
+const RETRY_WAIT_MS = 90_000;
 const SEEN_MAX = 5000;
 const CORRECTIONS_KEPT = 100;
 const PENDING_KEY = "conv.pending";
@@ -113,6 +115,8 @@ interface Pending {
   nextTry: number;
   attempts: number;
   rev: number;
+  /** Wave 11: a monitor's entry that gave up after MAX_ATTEMPTS. It keeps its payload, is skipped by the worker and is listed as a failure until retried. */
+  failed?: { stage: "context" | "analysis"; error: string; lastAt: string };
 }
 
 export interface TouchOpts {
@@ -207,7 +211,7 @@ export class ConversationEngine {
 
   pendingCount(spaceId: string): number {
     let n = 0;
-    for (const p of this.pending.values()) if (p.spaceId === spaceId) n++;
+    for (const p of this.pending.values()) if (p.spaceId === spaceId && !p.failed) n++;
     return n;
   }
 
@@ -382,12 +386,12 @@ export class ConversationEngine {
   // ---- Worker ----------------------------------------------------------------------------------
 
   /** Analyses the due conversations now (`force`: all of them, ignoring debounce and backoff). Serialized; never throws. */
-  drain(opts: { force?: boolean } = {}): Promise<void> {
+  drain(opts: { force?: boolean; only?: Set<string> } = {}): Promise<void> {
     this.chain = this.chain
       .then(async () => {
         this.busy = true;
         try {
-          await this.pass(!!opts.force);
+          await this.pass(!!opts.force, opts.only);
         } finally {
           this.busy = false;
         }
@@ -396,10 +400,11 @@ export class ConversationEngine {
     return this.chain;
   }
 
-  private async pass(force: boolean) {
+  private async pass(force: boolean, only?: Set<string>) {
     if (this.demo()) return;
     const now = this.now();
-    const due = [...this.pending.values()].filter((p) => force || (p.due <= now && p.nextTry <= now)).sort((a, b) => a.first - b.first || a.id.localeCompare(b.id));
+    const due = [...this.pending.values()]
+      .filter((p) => (!only || only.has(p.id)) && (force || (!p.failed && p.due <= now && p.nextTry <= now))).sort((a, b) => a.first - b.first || a.id.localeCompare(b.id));
     const groups = new Map<string, Pending[]>();
     for (const p of due) groups.set(`${p.spaceId}|${p.accountId}`, [...(groups.get(`${p.spaceId}|${p.accountId}`) ?? []), p]);
     for (const group of groups.values()) {
@@ -411,6 +416,50 @@ export class ConversationEngine {
         }
       }
     }
+  }
+
+  /**
+   * One more failed attempt for each entry. A monitor's entry gives up after MAX_ATTEMPTS (kept as a failure,
+   * never dropped); direct conversations just keep backing off.
+   */
+  private fail(ps: Pending[], stage: "context" | "analysis", error: string) {
+    const lastAt = new Date(this.now()).toISOString();
+    for (const p of ps) {
+      const cur = this.pending.get(p.id);
+      if (!cur) continue;
+      cur.attempts++;
+      if (cur.monitorId && (cur.failed || cur.attempts >= MAX_ATTEMPTS)) cur.failed = { stage, error: clip(error, 200), lastAt };
+      else cur.nextTry = this.now() + (this.o.retryMs ?? DEFAULT_RETRY_MS);
+    }
+    this.save();
+  }
+
+  /** Wave 11: the monitor's entries that stopped retrying by themselves, newest first. */
+  failures(monitorId: string): MonitorFailure[] {
+    return [...this.pending.values()]
+      .filter((p) => p.failed && p.monitorId === monitorId)
+      .map((p): MonitorFailure => {
+        const m = p.message;
+        const where = m.where && m.where !== "DM" && m.where !== "grupo" ? m.where : (this.o.store.get("place", m.placeId ?? "")?.name ?? m.where ?? "");
+        const t = new Date(m.at);
+        const hhmm = Number.isNaN(t.getTime()) ? "" : `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+        const head = [where, m.author, hhmm].filter(Boolean).join(" · ");
+        const full = `${head} · «${firstLine(m.text)}»`;
+        return {
+          id: p.id, monitorId, placeId: m.placeId ?? p.ref.placeId ?? "", stage: p.failed!.stage, label: full.length > 120 ? `${full.slice(0, 118)}…»` : full,
+          error: p.failed!.error, attempts: p.attempts, lastAt: p.failed!.lastAt, url: m.url || null,
+        };
+      })
+      .sort((a, b) => time(b.lastAt) - time(a.lastAt) || a.id.localeCompare(b.id));
+  }
+
+  /** Wave 11: analyses the monitor's failed entries now (all, or `id`). Waits for the result, at most RETRY_WAIT_MS. */
+  async retry(monitorId: string, id?: string) {
+    const ids = new Set([...this.pending.values()].filter((p) => p.failed && p.monitorId === monitorId && (!id || p.id === id)).map((p) => p.id));
+    if (!ids.size) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([this.drain({ force: true, only: ids }), new Promise<void>((r) => (timer = setTimeout(r, RETRY_WAIT_MS)))]);
+    clearTimeout(timer);
   }
 
   private backoff(ps: Pending[]) {
@@ -435,11 +484,12 @@ export class ConversationEngine {
     const ai = await this.o.ai(account.spaceId);
     if (!ai) {
       this.errors.set(account.spaceId, "No hay una IA lista para analizar las conversaciones");
-      return this.backoff(batch);
+      return this.fail(batch, "analysis", "No hay una IA lista para analizar");
     }
 
     const contexts = new Map<string, Message[]>();
     const failed: Pending[] = [];
+    let readError = "";
     for (const p of batch) {
       try {
         const got = connector.conversation ? await connector.conversation(account, p.ref, CONTEXT) : await connector.thread(account, p.message);
@@ -447,10 +497,11 @@ export class ConversationEngine {
         contexts.set(p.id, sortMessages(all));
       } catch (e) {
         this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
+        readError = errMsg(e);
         failed.push(p);
       }
     }
-    this.backoff(failed);
+    if (failed.length) this.fail(failed, "context", `No se pudo leer la conversación: ${readError}`);
     const ready = batch.filter((p) => contexts.has(p.id));
     if (!ready.length) return;
 
@@ -480,23 +531,14 @@ export class ConversationEngine {
     } catch (e) {
       this.errors.set(account.spaceId, errMsg(e));
       this.log(`IA: ${errMsg(e)}`);
-      return this.backoff(ready);
+      return this.fail(ready, "analysis", `La IA falló: ${errMsg(e)}`);
     }
     this.errors.delete(account.spaceId);
 
     for (const p of ready) {
       const v = verdicts.find((x) => x.id === p.id);
       if (!v || !isStatus(v.status)) {
-        const cur = this.pending.get(p.id);
-        if (cur) {
-          cur.attempts++;
-          if (cur.attempts >= MAX_ATTEMPTS) {
-            this.pending.delete(p.id);
-            this.log(`sin veredicto para ${p.id}, descartado`);
-          } else {
-            cur.nextTry = this.now() + (this.o.retryMs ?? DEFAULT_RETRY_MS);
-          }
-        }
+        this.fail([p], "analysis", "La IA no devolvió veredicto");
         continue;
       }
       try {
@@ -613,8 +655,9 @@ export class ConversationEngine {
       id: p.id, spaceId: account.spaceId, origin, source: "", title, excerpt: "", url: null, waitingSince, asksSomething: false,
       verdict: null, monitorId, state, snoozedUntil: null, draft: null, agentRun: null, message: msg, repliedAt: null,
     };
+    const fromBot = msgs[0]?.bot === true || base.fromBot === true;
     const item = store.put("item", {
-      ...base, origin, monitorId, title, state, waitingSince, snoozedUntil, followUp, closedAt, conversation,
+      ...base, ...(fromBot ? { fromBot } : {}), origin, monitorId, title, state, waitingSince, snoozedUntil, followUp, closedAt, conversation,
       source: `${connector.info.displayName} · ${msg.where ?? place?.name ?? account.name}`,
       excerpt: excerptOf(msg.text), url: msg.url || null, message: msg, asksSomething: v.asksSomething === true,
       verdict: monitorId ? (status === "te_toca" || status === "esperas" ? "work" : status === "info" ? "info" : "resolved") : null,

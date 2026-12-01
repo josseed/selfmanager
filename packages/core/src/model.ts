@@ -79,6 +79,8 @@ export interface Message {
   where?: string;
   /** Wave 8: written by the account's user (so the AI can tell "you" from others). Optional; absent = not known. */
   mine?: boolean;
+  /** Wave 11: posted by a bot (a top-level post in a monitored place). `author` is the bot's display name. */
+  bot?: boolean;
 }
 
 export type ItemOrigin = "direct" | "monitor" | "agent" | "outgoing";

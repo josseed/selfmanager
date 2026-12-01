@@ -6,9 +6,11 @@ import type { AI } from "./ai/types";
 import type { ConnectorRegistry } from "./connectors/registry";
 import { plainText } from "./connectors/slack-text";
 import type { Cursor, MessageConnector } from "./connectors/types";
-import { ConversationEngine, type ConvOptions } from "./conversations";
+import { ConversationEngine, conversationItemId, refOf, type ConvOptions } from "./conversations";
 import type { Account, Item, Message, Monitor, Place } from "./model";
 import type { Notices } from "./notices";
+import type { MonitorFailure } from "./contract";
+import { fetchFailures, recordBots, recordCleanPass, recordFetch, recordRead } from "./monitor-health";
 import type { Store } from "./store";
 
 // ---- Cursors ---------------------------------------------------------------------------------
@@ -16,6 +18,8 @@ import type { Store } from "./store";
 const directKey = (accountId: string) => `cursor.direct.${accountId}`;
 const monitorKey = (monitorId: string, accountId: string) => `cursor.monitor.${monitorId}.${accountId}`;
 export const monitorCursorPrefix = (monitorId: string) => `cursor.monitor.${monitorId}.`;
+const BACKFILL_KEY = "wave11.botBackfill";
+const BACKFILL_MS = 48 * 3_600_000;
 const sentKey = (accountId: string) => `cursor.sent.${accountId}`;
 export const accountCursorKeys = (accountId: string) => [directKey(accountId), sentKey(accountId)];
 
@@ -60,6 +64,8 @@ export class MessageEngine {
   private running: Promise<void> | null = null;
   private last = 0;
   private lastLogged = "";
+  /** Per monitor, how many of its account reads worked / failed in the current pass (checkedAt needs all to work). */
+  private passResult = new Map<string, { ok: number; bad: number }>();
 
   readonly conversations: ConversationEngine;
 
@@ -92,6 +98,12 @@ export class MessageEngine {
     const { store, registry } = this.o;
     if (store.getSetting("demo") === "1") return; // demo data never touches connectors or AI
     this.conversations.migrate();
+    this.passResult.clear();
+    if (this.o.store.getSetting(BACKFILL_KEY) !== "1") {
+      // Only yields when there is something to read (a pass with nothing to backfill keeps its timing).
+      if (this.backfillJobs().length) await this.backfillBots();
+      else this.o.store.setSetting(BACKFILL_KEY, "1");
+    }
     for (const account of store.list("account")) {
       await this.migrateText(registry.get(account.kind), account);
       let error: string | null = null;
@@ -121,6 +133,7 @@ export class MessageEngine {
       const cur = store.get("account", account.id);
       if (cur && (cur.error ?? null) !== error) store.update("account", account.id, { error });
     }
+    for (const [id, r] of this.passResult) if (r.ok > 0 && r.bad === 0) recordCleanPass(store, id, Date.now());
     this.conversations.checkOverdue();
   }
 
@@ -216,8 +229,97 @@ export class MessageEngine {
   private async monitor(connector: MessageConnector, account: Account, mon: Monitor, places: Place[]) {
     const { store } = this.o;
     const key = monitorKey(mon.id, account.id);
-    const res = await connector.fetchNew(account, places, loadCursor(store, key));
-    for (const m of res.messages) this.conversations.touch(account, m, { monitorId: mon.id });
+    const ids = places.map((p) => p.id);
+    const result = this.passResult.get(mon.id) ?? { ok: 0, bad: 0 };
+    this.passResult.set(mon.id, result);
+    let res: Awaited<ReturnType<MessageConnector["fetchNew"]>>;
+    try {
+      res = await connector.fetchNew(account, places, loadCursor(store, key));
+    } catch (e) {
+      // The cursor does not move, so nothing is lost; the failure is listed after FETCH_FAIL_PASSES passes in a row.
+      result.bad++;
+      recordFetch(store, mon.id, ids, errMsg(e).replace(/^Error:\s*/, ""), Date.now());
+      throw e;
+    }
+    result.ok++;
+    recordFetch(store, mon.id, ids, null, Date.now());
+    recordRead(store, mon.id, res.messages.length, Date.now());
+    this.route(account, mon, res.messages);
     saveCursor(store, key, res.cursor);
+  }
+
+  /** Monitor messages into their conversations: bots are remembered (to be ignorable) and the ignored ones skipped. */
+  private route(account: Account, mon: Monitor, messages: Message[]) {
+    const bots = new Map<string, string>();
+    const ignored = new Set((mon.ignoredBots ?? []).map((n) => n.toLowerCase()));
+    for (const m of messages) {
+      if (m.bot) {
+        bots.set(m.author, m.at);
+        if (ignored.has(m.author.toLowerCase())) continue;
+      }
+      this.conversations.touch(account, m, { monitorId: mon.id });
+    }
+    recordBots(this.o.store, mon.id, bots, Date.now());
+  }
+
+  /**
+   * Once (wave11.botBackfill): top-level bot posts of the last 48h that the monitors skipped before bots were
+   * read go through the normal pipeline. Posts whose conversation already has an item are left alone.
+   */
+  private async backfillBots() {
+    const { store } = this.o;
+    const since = new Date(Date.now() - BACKFILL_MS).toISOString();
+    let complete = true;
+    for (const { account, mon, places, connector } of this.backfillJobs()) {
+      try {
+        const posts = await connector.botPostsSince!(account, places, since);
+        this.route(account, mon, posts.filter((m) => !store.get("item", conversationItemId(refOf(account, m)))));
+      } catch (e) {
+        complete = false; // try again next pass
+        this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
+      }
+    }
+    if (complete) store.setSetting(BACKFILL_KEY, "1");
+  }
+
+  private backfillJobs() {
+    const { store, registry } = this.o;
+    const jobs: { account: Account; mon: Monitor; places: Place[]; connector: MessageConnector }[] = [];
+    for (const account of store.list("account")) {
+      const connector = registry.get(account.kind);
+      if (!connector?.botPostsSince) continue;
+      for (const mon of store.list("monitor", account.spaceId)) {
+        const places = mon.placeIds.map((id) => store.get("place", id)).filter((p): p is Place => !!p && p.accountId === account.id);
+        if (places.length) jobs.push({ account, mon, places, connector });
+      }
+    }
+    return jobs;
+  }
+
+  // ---- Wave 11: failures -----------------------------------------------------------------------
+
+  /** What the monitor could not read or analyse and no longer retries by itself, newest first. */
+  failures(mon: Monitor): MonitorFailure[] {
+    const all = [...fetchFailures(this.o.store, mon, Date.now()), ...this.conversations.failures(mon.id)];
+    return all.sort((a, b) => Date.parse(b.lastAt) - Date.parse(a.lastAt) || a.id.localeCompare(b.id));
+  }
+
+  /** Retries one failure (`failureId`) or all of the monitor now and waits for the result. */
+  async retryFailures(mon: Monitor, failureId?: string) {
+    const { store, registry } = this.o;
+    await this.running;
+    const reads = fetchFailures(store, mon, Date.now()).filter((f) => !failureId || f.id === failureId);
+    for (const accountId of new Set(reads.map((f) => store.get("place", f.placeId)?.accountId))) {
+      const account = accountId ? store.get("account", accountId) : null;
+      const connector = account && registry.get(account.kind);
+      if (!account || !connector) continue;
+      const places = mon.placeIds.map((id) => store.get("place", id)).filter((p): p is Place => !!p && p.accountId === account.id);
+      try {
+        await this.monitor(connector, account, mon, places);
+      } catch (e) {
+        this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
+      }
+    }
+    if (!failureId || !failureId.startsWith("fetch:")) await this.conversations.retry(mon.id, failureId);
   }
 }

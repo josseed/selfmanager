@@ -64,6 +64,11 @@ export interface MessageConnector {
   listPlaces(account: Account): Promise<Place[]>;
   /** New messages in the given places since the cursor (null cursor = only the last ~24h, max 50 per place). */
   fetchNew(account: Account, places: Place[], since: Cursor): Promise<{ messages: Message[]; cursor: Cursor }>;
+  /**
+   * Wave 11: top-level bot posts (`bot: true`) of the given places since an ISO time, oldest first. Used once to
+   * recover what the monitors skipped before bots were read. Optional.
+   */
+  botPostsSince?(account: Account, places: Place[], sinceIso: string): Promise<Message[]>;
   /** DMs and mentions addressed to you; these go straight to "Ahora". Same cursor rule. */
   directToMe(account: Account, since: Cursor): Promise<{ messages: Message[]; cursor: Cursor }>;
   /** Recent messages of one conversation, oldest first (context for drafts). */
