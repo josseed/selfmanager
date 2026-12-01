@@ -123,23 +123,31 @@ const MAX_AREA_NAME = 40;
 const MAX_TOPIC_SUMMARY = 300;
 const MAX_TITLE = 90;
 const MAX_DRAFT = 4000;
-/** Budget for the T3 session in a draft prompt: the newest messages win. */
-const AGENT_CONTEXT_CHARS = 12_000;
-const AGENT_MESSAGE_CHARS = 6_000;
+/** Budget for the T3 session in a draft prompt: the first message (the brief) always, then the newest that fit. */
+const AGENT_CONTEXT_CHARS = 80_000;
+const AGENT_MESSAGE_CHARS = 8_000;
 
-/** The item's T3 session as an escaped data block; "" when there is none. Keeps the newest messages within budget. */
+/** The item's whole T3 session as an escaped data block; "" when there is none. Over budget, the middle is dropped. */
 export function agentBlock(agent?: AgentContext | null): string {
   const msgs = (agent?.messages ?? []).filter((m) => m.text.trim());
   if (!agent || !msgs.length) return "";
-  const out: string[] = [];
-  let left = AGENT_CONTEXT_CHARS;
-  for (const m of [...msgs].reverse()) {
-    if (left <= 0) break;
-    const t = m.text.trim().slice(0, Math.min(AGENT_MESSAGE_CHARS, left));
-    left -= t.length;
-    out.unshift(`<mensaje rol="${esc(m.role === "user" ? "usuario" : m.role === "assistant" ? "agente" : m.role)}">${esc(t)}</mensaje>`);
+  const line = (m: { role: string; text: string }, max: number) => {
+    const role = m.role === "user" ? "usuario" : m.role === "assistant" ? "agente" : m.role;
+    return `<mensaje rol="${esc(role)}">${esc(m.text.trim().slice(0, max))}</mensaje>`;
+  };
+  const first = line(msgs[0], AGENT_MESSAGE_CHARS);
+  const tail: string[] = [];
+  let left = AGENT_CONTEXT_CHARS - first.length;
+  let i = msgs.length - 1;
+  for (; i >= 1; i--) {
+    const l = line(msgs[i], Math.min(AGENT_MESSAGE_CHARS, Math.max(0, left)));
+    if (left <= 0 || l.length > left + 40) break;
+    left -= l.length;
+    tail.unshift(l);
   }
-  return `\n<sesion_agente estado="${esc(agent.status)}">\n${out.join("\n")}\n</sesion_agente>`;
+  const skipped = i; // messages 1..i did not fit
+  const gap = skipped > 0 ? [`<omitidos>${skipped} mensajes intermedios</omitidos>`] : [];
+  return `\n<sesion_agente estado="${esc(agent.status)}">\n${[first, ...gap, ...tail].join("\n")}\n</sesion_agente>`;
 }
 const MAX_PROMPT = 8000;
 const VALID: ReadonlySet<string> = new Set<Verdict>(["work", "doubt", "info", "resolved"]);

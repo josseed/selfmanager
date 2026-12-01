@@ -400,13 +400,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  /** The item's T3 session as draft context: its recent messages, else the stored last reply. Best effort, null when none. */
+  /** The item's T3 session as draft context: all its messages, else the stored last reply. Best effort, null when none. */
   async function agentContextOf(item: Item): Promise<AgentContext | null> {
     const run = item.agentRun;
     if (!run) return null;
     if (adapter.readThread) {
       try {
-        const messages = await adapter.readThread(run.sessionId, 30);
+        const messages = await adapter.readThread(run.sessionId, 200); // the whole session: the brief and everything done since
         if (messages.some((m) => m.text.trim())) return { status: run.status, messages };
       } catch {
         /* fall back to the stored reply */

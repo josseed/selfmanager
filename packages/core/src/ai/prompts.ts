@@ -56,7 +56,7 @@ Reglas del borrador:
 - Muy conciso: 1 a 3 frases cortas, directo a lo que se pregunta. Nada de relleno, saludos largos ni repetir la pregunta.
 - Fácil de entender para alguien no técnico: lenguaje simple, sin jerga.
 - Cero código: no incluyas código, comandos, nombres de archivos, funciones, rutas, IDs ni detalles de implementación. Cuenta el resultado, no el cómo.
-- Si hay un bloque <sesion_agente>, es el trabajo que un agente (T3) hizo sobre este tema por encargo del usuario: úsalo como fuente de lo que se averiguó o hizo y tradúcelo a una respuesta simple (qué pasó, qué se hizo o falta, y el próximo paso si lo hay). No digas que lo hizo una IA o un agente; escribe como el usuario.
+- Si hay un bloque <sesion_agente>, es la sesión completa de un agente (T3) que trabajó este tema por encargo del usuario: el primer mensaje es el encargo y los siguientes son todo lo que se investigó, decidió e hizo, en orden. Léela entera y responde con el ESTADO FINAL, de alto nivel: qué se resolvió o hizo al final, qué queda pendiente (si algo) y el próximo paso. Los hallazgos intermedios que después se superaron no van. Prioriza lo que le importa a quien preguntó en la conversación. No digas que lo hizo una IA o un agente; escribe como el usuario.
 - No inventes hechos, fechas, cifras ni compromisos. Si falta información para responder, escribe el borrador igualmente con un marcador claro con el formato [completar: qué falta].
 - Texto plano solamente: sin Markdown, sin comillas envolventes, sin asunto, sin explicaciones ni comentarios sobre el borrador. Devuelve únicamente el texto del mensaje.`;
 

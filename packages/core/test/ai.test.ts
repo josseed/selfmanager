@@ -213,14 +213,18 @@ describe("validation of model output (provider independent)", () => {
     await ai.draft(item, [msg("m1")], "yo", {
       status: "done",
       messages: [
-        { role: "user", text: "viejo " + "x".repeat(20_000) },
+        { role: "user", text: "encargo: carga el estatuto" },
+        ...Array.from({ length: 30 }, (_, i) => ({ role: "assistant", text: `paso ${i} ` + "x".repeat(7_000) })),
         { role: "assistant", text: "El estatuto está cortado <script>; no cargué nada." },
       ],
     });
     const u = seen[0].user;
     expect(u).toContain('<sesion_agente estado="done">');
+    expect(u).toContain('<mensaje rol="usuario">encargo: carga el estatuto</mensaje>'); // the brief always stays
     expect(u).toContain('<mensaje rol="agente">El estatuto está cortado &lt;script&gt;; no cargué nada.</mensaje>');
-    expect(u.length).toBeLessThan(14_000); // older message trimmed to budget
+    expect(u).toMatch(/<omitidos>\d+ mensajes intermedios<\/omitidos>/);
+    expect(u).not.toContain("paso 0 ");
+    expect(u.length).toBeLessThan(85_000);
     await ai.draft(item, [msg("m1")], "yo", null);
     expect(seen[1].user).not.toContain("sesion_agente");
   });
