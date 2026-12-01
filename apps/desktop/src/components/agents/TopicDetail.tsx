@@ -93,8 +93,8 @@ export function TopicDetail({ topic, area, areas, others, unsorted, onBack, onAn
             title={
               analyzing ? "Ya hay un análisis en curso para este tema."
                 : queued ? "Ya hay 2 análisis corriendo en este espacio: este empieza cuando termine uno."
-                : includeOld ? "Analiza ahora las sesiones de más de 1 día de este tema, incluidas las de más de 30 días."
-                : "Analiza ahora las sesiones de más de 1 día de este tema (últimos 30 días). Muestra «Todas las sesiones» para incluir las más antiguas."
+                : includeOld ? "Analiza las sesiones de más de 1 día de este tema, incluidas las de más de 30 días. Si no cambió nada, vuelve a analizar el tema completo (veredictos y duplicadas)."
+                : "Analiza las sesiones de más de 1 día de este tema (últimos 30 días). Si no cambió nada, vuelve a analizar el tema completo (veredictos y duplicadas)."
             }
           >
             {(analyzing || starting) && <span className="size-2.5 animate-spin rounded-full border-[1.5px] border-info border-r-transparent" />}

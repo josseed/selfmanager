@@ -5,13 +5,14 @@ import { plural } from "@/lib/topics";
 import { TopicTile } from "./TopicTile";
 
 /** Tinted panel of one area (or the neutral "Otros" when `area` is null). */
-export function AreaPanel({ area, topics, extra, onOpenTopic, onEditArea }: {
+export function AreaPanel({ area, topics, extra, onOpenTopic, onOpen }: {
   area: AreaView | null;
   topics: TopicView[];
   /** "Sin tema" pseudo-topic, shown as a dashed card (only in "Otros"). */
   extra?: TopicView | null;
   onOpenTopic: (id: string) => void;
-  onEditArea?: () => void;
+  /** Opens the whole area (title click). */
+  onOpen?: () => void;
 }) {
   const stats = panelStats(topics, extra?.sessions.length ?? 0);
   const name = area?.name ?? "Otros";
@@ -24,8 +25,8 @@ export function AreaPanel({ area, topics, extra, onOpenTopic, onEditArea }: {
   return (
     <section className="area-panel min-w-0" style={areaStyle(area?.color ?? OTHERS_COLOR)}>
       <div className="mx-0.5 mb-2 flex flex-wrap items-baseline gap-x-2">
-        {onEditArea ? (
-          <button type="button" onClick={onEditArea} title="Renombrar o fijar el área" className="cursor-pointer text-[12.5px] font-bold text-(--a-title) hover:underline">{title}</button>
+        {onOpen ? (
+          <button type="button" onClick={onOpen} title="Ver el área completa" className="cursor-pointer text-[12.5px] font-bold text-(--a-title) hover:underline">{title}</button>
         ) : (
           <b className="text-[12.5px] text-(--a-title)">{title}</b>
         )}

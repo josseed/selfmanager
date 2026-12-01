@@ -9,6 +9,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
 import { WorkList } from "@/components/agents/WorkList";
 import { AreaPanel } from "@/components/agents/AreaPanel";
+import { AreaDetail } from "@/components/agents/AreaDetail";
 import { AreaDialog } from "@/components/agents/AreaDialog";
 import { TopicDetail, UNSORTED_ID } from "@/components/agents/TopicDetail";
 import { countsOf, plural, recentOnly } from "@/lib/topics";
@@ -35,6 +36,7 @@ function loadView(): View {
 }
 
 const RECENT_KEY = "selfmanager.agentes.recent";
+const OTHERS_KEY = "__otros";
 function loadRecent(): boolean {
   try { return localStorage.getItem(RECENT_KEY) !== "0"; } catch { return true; }
 }
@@ -129,6 +131,8 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
   const [error, setError] = useState<string | null>(null);
   const [openTopicId, setOpenTopicId] = useState<string | null>(null);
   const [editAreaId, setEditAreaId] = useState<string | null>(null);
+  /** Area open as a whole (OTHERS_KEY = "Otros"); a topic opened from it goes back to it. */
+  const [openAreaKey, setOpenAreaKey] = useState<string | null>(null);
   const [view, setViewState] = useState<View>(loadView);
   const setView = (v: View) => {
     setViewState(v);
@@ -159,6 +163,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
     setError(null);
     setOpenTopicId(null);
     setEditAreaId(null);
+    setOpenAreaKey(null);
     void load();
   }, [spaceId, load]);
 
@@ -206,6 +211,10 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
   const shownError = map?.progress.error ?? map?.analysis.error ?? error;
   const sessionCount = topics.reduce((n, t) => n + t.sessions.length, 0) + (map?.unsorted.length ?? 0);
 
+  const aiReady = !!map?.analysis.enabled && !!map?.analysis.projectName;
+  const analyzeTopic = (id: string) => mapApi.analyzeTopic(id, !recent).then((res) => { setMap(res); setError(null); });
+  const openPanel = openAreaKey === OTHERS_KEY ? { area: null, topics: others } : panels.find((p) => p.area.id === openAreaKey) ?? null;
+
   if (openTopic && map) {
     return (
       <TopicDetail
@@ -217,7 +226,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
         others={topics.filter((t) => t.id !== openTopic.id)}
         onBack={() => setOpenTopicId(null)}
         includeOld={!recent}
-        onAnalyze={() => mapApi.analyzeTopic(openTopic.id, !recent).then((res) => { setMap(res); setError(null); })}
+        onAnalyze={() => analyzeTopic(openTopic.id)}
         onRename={(name) => void run(() => mapApi.updateTopic(openTopic.id, { name }))}
         onPin={(pinned) => void run(() => mapApi.updateTopic(openTopic.id, { pinned }))}
         onMerge={(into) => { setOpenTopicId(into); void run(() => mapApi.mergeTopics(openTopic.id, into)); }}
@@ -225,6 +234,25 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
         onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
         onMoveArea={(areaId) => void run(() => mapApi.moveTopicArea(openTopic.id, areaId))}
       />
+    );
+  }
+
+  if (openPanel && map) {
+    const isOthers = openPanel.area === null;
+    return (
+      <>
+        <AreaDetail
+          key={openAreaKey!}
+          area={openPanel.area} topics={openPanel.topics} sin={isOthers && hasSin ? sin : null}
+          areas={areas} allTopics={topics} duplicates={duplicates} aiReady={aiReady} dupActions={dupActions} includeOld={!recent}
+          onBack={() => setOpenAreaKey(null)} onOpenTopic={setOpenTopicId}
+          onEditArea={openPanel.area ? () => setEditAreaId(openPanel.area!.id) : undefined}
+          onAnalyzeTopic={analyzeTopic}
+          onDismiss={(id, dismissed) => void run(() => mapApi.dismissSession(id, dismissed))}
+          onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
+        />
+        <AreaDialog key={editArea?.id ?? "none"} area={editArea} onClose={() => setEditAreaId(null)} onSave={(id, body) => void run(() => mapApi.updateArea(id, body))} />
+      </>
     );
   }
 
@@ -299,7 +327,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
                 {view === "list" ? (
                   <WorkList
                     topics={topics} areas={areas} sin={hasSin ? sin : null} onOpenTopic={setOpenTopicId}
-                    duplicates={duplicates} aiReady={!!map.analysis.enabled && !!map.analysis.projectName} dupActions={dupActions}
+                    duplicates={duplicates} aiReady={aiReady} dupActions={dupActions}
                     onDismiss={(id, dismissed) => void run(() => mapApi.dismissSession(id, dismissed))}
                     onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
                   />
@@ -313,10 +341,10 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
                 <div className="@container">
                   <div className="grid grid-cols-1 gap-3 @min-[720px]:grid-cols-2">
                     {panels.filter((p) => p.topics.length > 0 || p.area.pinned).map((p) => (
-                      <AreaPanel key={p.area.id} area={p.area} topics={p.topics} onOpenTopic={setOpenTopicId} onEditArea={() => setEditAreaId(p.area.id)} />
+                      <AreaPanel key={p.area.id} area={p.area} topics={p.topics} onOpenTopic={setOpenTopicId} onOpen={() => setOpenAreaKey(p.area.id)} />
                     ))}
                     {(others.length > 0 || hasSin) && (
-                      <AreaPanel area={null} topics={others} extra={hasSin ? sin : null} onOpenTopic={setOpenTopicId} />
+                      <AreaPanel area={null} topics={others} extra={hasSin ? sin : null} onOpenTopic={setOpenTopicId} onOpen={() => setOpenAreaKey(OTHERS_KEY)} />
                     )}
                   </div>
                 </div>

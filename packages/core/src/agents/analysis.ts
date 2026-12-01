@@ -440,7 +440,8 @@ export class AnalysisEngine {
 
   /** Stale sessions to analyze, grouped by topic id (null = Sin tema). Newest first inside each group. */
   /** Stale sessions to analyze, by topic. `includeOld` (manual only) also takes unsorted sessions older than the window. */
-  eligible(spaceId: string, includeOld = false): Map<string | null, AgentSession[]> {
+  /** `again` (manual only): also sessions already analyzed and unchanged, to look at the topic again (e.g. for duplicates). */
+  eligible(spaceId: string, includeOld = false, again = false): Map<string | null, AgentSession[]> {
     const { store } = this;
     const ids = new Set(this.projectsOf(spaceId).map((p) => p.id));
     const topics = new Set(store.list("topic", spaceId).map((t) => t.id));
@@ -452,7 +453,7 @@ export class AnalysisEngine {
     for (const s of sessions) {
       const at = Date.parse(s.updatedAt);
       if (s.status === "working" || Number.isNaN(at) || at > now - MIN_AGE_MS || busy.has(s.id)) continue;
-      if (store.get("sessionAnalysis", s.id)?.sessionUpdatedAt === s.updatedAt) continue;
+      if (!again && store.get("sessionAnalysis", s.id)?.sessionUpdatedAt === s.updatedAt) continue;
       const tid = sts.get(s.id)?.topicId;
       const topic = tid && topics.has(tid) ? tid : null;
       if (topic === null && !includeOld && at < now - this.windowMs) continue; // outside the window and in no topic
@@ -514,11 +515,11 @@ export class AnalysisEngine {
       if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) {
         throw new AnalysisError(409, "Ya hay un análisis en curso para este tema");
       }
-      const sessions = this.eligible(spaceId, includeOld).get(topicId);
-      if (!sessions?.length) {
+      const sessions = this.manualSessions(spaceId, topicId, includeOld);
+      if (!sessions.length) {
         throw new AnalysisError(409, includeOld
-          ? "No hay nada nuevo que analizar: todas las sesiones de más de 1 día ya están analizadas y no cambiaron"
-          : "No hay nada nuevo que analizar en los últimos 30 días. Muestra \"Todas las sesiones\" para analizar también las más antiguas");
+          ? "Este tema no tiene sesiones de más de 1 día para analizar"
+          : "Este tema no tiene sesiones de más de 1 día en los últimos 30 días. Muestra \"Todas las sesiones\" para incluir las más antiguas");
       }
       if (this.runningCount(spaceId) >= MAX_RUNNING) {
         const q = loadQueue(this.store, spaceId);
@@ -532,6 +533,12 @@ export class AnalysisEngine {
         throw new AnalysisError(409, "No se pudo iniciar el análisis en T3");
       }
     });
+  }
+
+  /** A manual analysis: what changed since the last one; when nothing did, the whole topic again. */
+  private manualSessions(spaceId: string, topicId: string | null, includeOld: boolean): AgentSession[] {
+    const fresh = this.eligible(spaceId, includeOld).get(topicId);
+    return fresh?.length ? fresh : this.eligible(spaceId, includeOld, true).get(topicId) ?? [];
   }
 
   private async launch(spaceId: string, s: AnalysisSettings, topicId: string | null, all: AgentSession[]) {
@@ -683,17 +690,14 @@ export class AnalysisEngine {
       if (!q.length) return;
       const s = this.ready(spaceId);
       if (!s) { saveQueue(this.store, spaceId, []); return; }
-      const recent = this.eligible(spaceId);
-      let all: Map<string | null, AgentSession[]> | null = null;
       while (q.length && this.runningCount(spaceId) < MAX_RUNNING) {
         const { topicId, includeOld } = parseEntry(q[0]!);
-        const eligible = includeOld ? (all ??= this.eligible(spaceId, true)) : recent;
         q = q.slice(1);
         saveQueue(this.store, spaceId, q);
         if (topicId && !this.store.get("topic", topicId)) continue;
         if (this.runs(spaceId).some((r) => r.topicId === topicId && r.status === "working")) continue;
-        const sessions = eligible.get(topicId);
-        if (!sessions?.length) continue;
+        const sessions = this.manualSessions(spaceId, topicId, includeOld); // queued entries are manual
+        if (!sessions.length) continue;
         try {
           await this.launch(spaceId, s, topicId, sessions);
         } catch {
