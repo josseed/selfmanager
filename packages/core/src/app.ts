@@ -594,7 +594,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (b.model !== undefined) {
         const m = b.model as unknown as Record<string, unknown> | null;
         if (!m || typeof m !== "object" || typeof m.provider !== "string" || typeof m.model !== "string") throw bad("invalid model");
-        req.model = { provider: m.provider, model: m.model }; // the engine validates it against T3's list
+        if (m.effort !== undefined && typeof m.effort !== "string") throw bad("invalid effort");
+        req.model = { provider: m.provider, model: m.model, ...(m.effort ? { effort: m.effort as string } : {}) }; // the engine validates it against T3's list
       }
       if (b.contextPath !== undefined) {
         if (b.contextPath !== null && (typeof b.contextPath !== "string" || b.contextPath.length > 1000)) throw bad("invalid contextPath");

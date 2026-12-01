@@ -24,7 +24,13 @@ const TEXT_MAX = 2500;
 const THREAD_MESSAGES = 20;
 const RECENT_MESSAGES = 4;
 
-export const DEFAULT_MODEL: AgentModel = { provider: "claudeAgent", model: "claude-sonnet-5-5" };
+/**
+ * Default model for the analysis. Benchmark of 2026-12-01 (2 real topics, 19 sessions, same prompt): sonnet-5-5
+ * with high effort checks git/GitHub and spots sessions superseded by later ones, agreeing with opus-5-5 on 8/10
+ * and 8/9 verdicts at about a third of its cost; haiku-5-5 and sonnet low/medium barely verify and leave
+ * unclear sessions as "vigente".
+ */
+export const DEFAULT_MODEL: AgentModel = { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "high" };
 const MODEL_SLUG = /^[A-Za-z0-9._:-]{1,80}$/;
 const PROVIDERS_TTL_MS = 60_000;
 
@@ -34,7 +40,8 @@ function migrateModel(v: unknown): AgentModel {
   if (v && typeof v === "object") {
     const o = v as Record<string, unknown>;
     if (typeof o.provider === "string" && typeof o.model === "string" && MODEL_SLUG.test(o.provider) && MODEL_SLUG.test(o.model)) {
-      return { provider: o.provider, model: o.model };
+      const effort = typeof o.effort === "string" && MODEL_SLUG.test(o.effort) ? o.effort : undefined;
+      return { provider: o.provider, model: o.model, ...(effort ? { effort } : {}) };
     }
   }
   return { ...DEFAULT_MODEL };
@@ -359,16 +366,20 @@ export class AnalysisEngine {
 
   private async checkModel(m: unknown, current: AgentModel): Promise<AgentModel> {
     if (!m || typeof m !== "object") throw new AnalysisError(400, "Modelo no válido");
-    const { provider, model } = m as Record<string, unknown>;
+    const { provider, model, effort } = m as Record<string, unknown>;
     if (typeof provider !== "string" || typeof model !== "string" || !MODEL_SLUG.test(provider) || !MODEL_SLUG.test(model)) {
       throw new AnalysisError(400, "Modelo no válido");
     }
-    if (provider === current.provider && model === current.model) return { provider, model };
+    if (effort !== undefined && (typeof effort !== "string" || !MODEL_SLUG.test(effort))) throw new AnalysisError(400, "Razonamiento no válido");
+    const out: AgentModel = { provider, model, ...(effort ? { effort } : {}) };
+    if (provider === current.provider && model === current.model && effort === current.effort) return out;
     await this.refreshProviders();
     this.providersAt = Date.now();
     const known = this.providers.find((p) => p.id === provider);
     if (this.providers.length && !known?.models.includes(model)) throw new AnalysisError(400, "Ese proveedor o modelo no está disponible en T3");
-    return { provider, model };
+    const levels = known?.efforts?.[model]?.options;
+    if (effort && levels && !levels.includes(effort)) throw new AnalysisError(400, "Ese modelo no acepta ese razonamiento en T3");
+    return out;
   }
 
   private link(spaceName: string, contextPath: string) {
@@ -382,7 +393,7 @@ export class AnalysisEngine {
   // ---- settings ------------------------------------------------------------------------------
 
   /** Validates and saves; enabling creates the "<espacio>-analisis" T3 project once. Throws AnalysisError. */
-  setSettings(spaceId: string, req: { enabled?: boolean; contextPath?: string | null; model?: { provider: string; model: string } }): Promise<void> {
+  setSettings(spaceId: string, req: { enabled?: boolean; contextPath?: string | null; model?: AgentModel }): Promise<void> {
     return this.serial(async () => {
       const space = this.store.get("space", spaceId);
       if (!space) throw new AnalysisError(409, "Crea un espacio primero");

@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { AgentProject, AgentSession, AgentStatus } from "../model";
-import type { AgentAdapter, Detection, AgentModel, ProviderModels } from "./types";
+import type { AgentAdapter, Detection, AgentModel, EffortOptions, ProviderModels } from "./types";
 
 // T3 adapter. Phase 0 only detects T3; sessions, sending and replies arrive in phase 1
 // through T3's public CLI (`t3 thread start/send/show/list --json`).
@@ -207,6 +207,27 @@ const readJson = (path: string): Json | null => {
   }
 };
 
+/** Levels that are not a plain reasoning effort (multi-agent orchestration, prompt-injected keywords). */
+const SPECIAL_EFFORTS = new Set(["ultracode", "ultrathink"]);
+
+/** Reasoning levels per model slug of a driver, from the manifest's model profiles. */
+export function effortsOf(manifest: Json | undefined, driver: string): Record<string, EffortOptions> {
+  const prov = ((manifest?.providers ?? {}) as Json)[driver] as Json | undefined;
+  const profiles = (prov?.profiles ?? {}) as Record<string, Json>;
+  const out: Record<string, EffortOptions> = {};
+  for (const m of Array.isArray(prov?.models) ? (prov!.models as Json[]) : []) {
+    const slug = str(m?.slug);
+    const caps = profiles[str(m?.profile)]?.capabilities as Json | undefined;
+    const desc = (Array.isArray(caps?.optionDescriptors) ? (caps!.optionDescriptors as Json[]) : []).find((d) => d?.id === "effort");
+    if (!slug || !desc || !Array.isArray(desc.options)) continue;
+    const injected = new Set(Array.isArray(desc.promptInjectedValues) ? (desc.promptInjectedValues as unknown[]).map(String) : []);
+    const opts = (desc.options as Json[]).filter((o) => SLUG.test(str(o?.id)) && !SPECIAL_EFFORTS.has(str(o.id)) && !injected.has(str(o.id)));
+    if (!opts.length) continue;
+    out[slug] = { options: opts.map((o) => str(o.id)), default: str(opts.find((o) => o.isDefault === true)?.id) || null };
+  }
+  return out;
+}
+
 /**
  * Accounts T3 can run threads with: the provider instances configured in T3's settings (each with its
  * own account folder) first, then T3's built-in instance of each driver. Models: the driver's current
@@ -229,6 +250,12 @@ export function readAccounts(dbPath: string, settingsPath = T3_SETTINGS, manifes
     const rank = (m: string) => (used.includes(m) ? used.indexOf(m) : used.length + cur.indexOf(m));
     return [...cur].sort((x, y) => rank(x) - rank(y)); // only T3's current models, most used first
   };
+  /** Effort levels of these models; undefined when none of them takes one. */
+  const pick = (all: Record<string, EffortOptions>, models: string[]) => {
+    const e = Object.fromEntries(models.filter((m) => all[m]).map((m) => [m, all[m]!]));
+    return Object.keys(e).length ? e : undefined;
+  };
+  const withEfforts = (e: Record<string, EffortOptions> | undefined) => (e ? { efforts: e } : {});
   const out: ProviderModels[] = [];
   for (const [id, raw] of Object.entries(instances as Json)) {
     const o = raw as Json;
@@ -237,13 +264,13 @@ export function readAccounts(dbPath: string, settingsPath = T3_SETTINGS, manifes
     const home = str(cfg.homePath) || str(cfg.shadowHomePath) || null;
     const models = modelsFor(id, o.driver);
     if (!models.length) continue;
-    out.push({ id, name: str(o.displayName) || id, models, driver: o.driver, home, builtin: false });
+    out.push({ id, name: str(o.displayName) || id, models, driver: o.driver, home, builtin: false, ...withEfforts(pick(effortsOf(manifest, o.driver), models)) });
   }
   const used = (p: ProviderModels) => (seenModels.has(p.id) ? seen.findIndex((x) => x.id === p.id) : Infinity);
   out.sort((a, b) => used(a) - used(b) || a.name.localeCompare(b.name));
   for (const driver of ["claudeAgent", "codex"]) {
     const models = modelsFor(driver, driver);
-    if (models.length) out.push({ id: driver, name: `${DRIVER_NAMES[driver]} (predeterminada de T3)`, models, driver, home: null, builtin: true });
+    if (models.length) out.push({ id: driver, name: `${DRIVER_NAMES[driver]} (predeterminada de T3)`, models, driver, home: null, builtin: true, ...withEfforts(pick(effortsOf(manifest, driver), models)) });
   }
   return out;
 }
@@ -334,9 +361,10 @@ export function createT3Adapter(opts: T3Options = {}): AgentAdapter & { pickMode
     async start(projectId, prompt, title, model) {
       const chosen = model ?? (await pickModel(projectId));
       if (!chosen) throw new Error(NO_MODEL_MESSAGE);
+      const effort = chosen.effort && SLUG.test(chosen.effort) ? ["--option", `effort=${chosen.effort}`] : [];
       const data = (await runJson(
         cli,
-        ["thread", "start", "--title", title, "--provider", chosen.provider, "--model", chosen.model, "--json", projectId, "-"],
+        ["thread", "start", "--title", title, "--provider", chosen.provider, "--model", chosen.model, ...effort, "--json", projectId, "-"],
         prompt,
         startMs,
       )) as Json;

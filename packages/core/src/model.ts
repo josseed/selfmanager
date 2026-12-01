@@ -351,8 +351,8 @@ export interface AnalysisSettings {
   enabled: boolean;
   /** The space's context folder (CLAUDE.md, AGENTS.md, skills). The T3 project lives in an own folder that links to it. */
   contextPath: string | null;
-  /** T3 provider instance and model the analysis threads use. */
-  model: { provider: string; model: string };
+  /** T3 provider instance, model and reasoning effort (omitted = the model's default) the analysis threads use. */
+  model: { provider: string; model: string; effort?: string };
   /** T3 project id of "<espacio>-analisis", once created. Excluded from topics. */
   t3ProjectId: string | null;
 }

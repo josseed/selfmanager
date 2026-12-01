@@ -103,6 +103,12 @@ describe("t3 adapter", () => {
     expect(args).not.toContain("thread list");
   });
 
+  test("start con razonamiento lo pasa como --option effort=…", async () => {
+    const log = join(dir, "args-effort.log");
+    await withEnv({ FAKE_T3_LOG: log }, () => adapter().start!("proj-1", "x", "T", { provider: "p", model: "m", effort: "low" }));
+    expect(readFileSync(log, "utf8")).toContain("--provider p --model m --option effort=low --json proj-1 -");
+  });
+
   test("start sin ningún modelo conocido falla con un mensaje claro", async () => {
     const db3 = join(dir, "solo.sqlite");
     const d = new Database(db3);

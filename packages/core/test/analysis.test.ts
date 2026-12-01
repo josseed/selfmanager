@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createT3Adapter, DEFAULT_PROVIDERS, readAccounts, readModels } from "../src/agents/t3";
 import { AnalysisEngine, AnalysisError, analysisProjectIds, analysisTitle, loadQueue, parseReply, suggestedContextPath } from "../src/agents/analysis";
 import { TopicEngine } from "../src/agents/topics";
-import type { AgentAdapter, AgentModel } from "../src/agents/types";
+import type { AgentAdapter, AgentModel, ProviderModels } from "../src/agents/types";
 import { createApp } from "../src/app";
 import type { AgentMap } from "../src/contract";
 import { seedDemo } from "../src/demo";
@@ -31,7 +31,7 @@ class FakeAdapter implements AgentAdapter {
   prs = new Map<string, string[]>();
   failStart = false;
   failAdd: string | null = null;
-  modelList: { id: string; name: string; models: string[] }[] = [
+  modelList: ProviderModels[] = [
     { id: "claudeAgent", name: "Claude", models: ["claude-sonnet-5-5", "claude-opus-4-8"] },
     { id: "codex", name: "Codex", models: ["gpt-6.1-sol", "gpt-6-astra"] },
   ];
@@ -98,7 +98,7 @@ beforeEach(() => {
 
 describe("ajustes y proyecto de análisis", () => {
   test("por defecto está apagado y sugiere la carpeta del proyecto principal", () => {
-    expect(engine.settings("s1")).toEqual({ enabled: false, contextPath: null, model: { provider: "claudeAgent", model: "claude-sonnet-5-5" }, t3ProjectId: null });
+    expect(engine.settings("s1")).toEqual({ enabled: false, contextPath: null, model: { provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "high" }, t3ProjectId: null });
     store.put("agentProject", { id: "pc", adapter: "t3", name: "gamma", path: "/code/g", spaceId: "s1" });
     putSession("a", "pa", 50);
     putSession("b", "pc", 50);
@@ -665,9 +665,9 @@ describe("proveedor y modelo", () => {
     store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: "sol", t3ProjectId: "p" }));
     expect(engine.settings("s1").model).toEqual(SOL);
     store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: "sonnet", t3ProjectId: "p" }));
-    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "high" });
     store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: { provider: "x y", model: 3 }, t3ProjectId: null }));
-    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
+    expect(engine.settings("s1").model).toEqual({ provider: "claudeAgent", model: "claude-sonnet-5-5", effort: "high" });
     store.setSetting("analysis:s1", JSON.stringify({ enabled: true, contextPath: null, model: { provider: "codex", model: "gpt-6-astra" }, t3ProjectId: null }));
     expect(engine.settings("s1").model).toEqual({ provider: "codex", model: "gpt-6-astra" });
   });
@@ -733,6 +733,15 @@ describe("proveedor y modelo", () => {
       "../mal": { driver: "claudeAgent" },
     } }));
     writeFileSync(manifest, JSON.stringify({ manifest: { currentModels: { claudeAgent: ["c-3", "c-2"], codex: ["gpt-b", "gpt-z"] } } }));
+    const withEfforts = join(dir, "manifest-efforts.json");
+    writeFileSync(withEfforts, JSON.stringify({ manifest: {
+      currentModels: { claudeAgent: ["c-2"] },
+      providers: { claudeAgent: {
+        profiles: { p2: { capabilities: { optionDescriptors: [{ id: "effort", options: [{ id: "low" }, { id: "high", isDefault: true }, { id: "ultracode" }, { id: "ultrathink" }], promptInjectedValues: ["ultrathink"] }] } } },
+        models: [{ slug: "c-2", profile: "p2" }, { slug: "c-9", profile: "nada" }],
+      } },
+    } }));
+    expect(readAccounts(db, settings, withEfforts).find((p) => p.id === "claudeAgent_b")!.efforts).toEqual({ "c-2": { options: ["low", "high"], default: "high" } });
     expect(readAccounts(db, settings, manifest)).toEqual([
       { id: "raro", name: "Raro", models: ["c-2", "c-3"], driver: "claudeAgent", home: null, builtin: false }, // used in threads
       { id: "codex_p", name: "Codex-p", models: ["gpt-b", "gpt-z"], driver: "codex", home: "/h/cx", builtin: false },
@@ -741,6 +750,20 @@ describe("proveedor y modelo", () => {
       { id: "codex", name: "Codex (predeterminada de T3)", models: ["gpt-b", "gpt-z"], driver: "codex", home: null, builtin: true },
     ]);
     expect(readAccounts(db, join(dir, "no-existe.json"), manifest)).toEqual(readModels(db)); // no settings: as before
+  });
+
+  test("razonamiento: se valida contra los niveles del modelo, se guarda y viaja al hilo", async () => {
+    adapter.modelList = [{ id: "cx", name: "cx", models: ["m1", "m2"], efforts: { m1: { options: ["low", "high"], default: "high" } } }];
+    await enable({ provider: "cx", model: "m1" });
+    await expect(engine.setSettings("s1", { model: { provider: "cx", model: "m1", effort: "max" } })).rejects.toMatchObject({ status: 400 });
+    await expect(engine.setSettings("s1", { model: { provider: "cx", model: "m1", effort: "../x" } })).rejects.toMatchObject({ status: 400 });
+    await engine.setSettings("s1", { model: { provider: "cx", model: "m1", effort: "low" } });
+    expect(engine.settings("s1").model).toEqual({ provider: "cx", model: "m1", effort: "low" });
+    putSession("a", "pa", 50);
+    await engine.launchDue("s1");
+    expect(adapter.starts.at(-1)!.model).toEqual({ provider: "cx", model: "m1", effort: "low" });
+    await engine.setSettings("s1", { model: { provider: "cx", model: "m2" } }); // no effort = T3's default
+    expect(engine.settings("s1").model).toEqual({ provider: "cx", model: "m2" });
   });
 
   test("si la cuenta se quedó sin cuota, el error lo dice con el nombre de la cuenta", async () => {
