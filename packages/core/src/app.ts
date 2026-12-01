@@ -250,6 +250,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           doubt: open.filter((i) => !i.conversation && i.verdict === "doubt").length,
         },
         messages: mine,
+        health: { checkedAt: null, readToday: 0, forYouToday: 0, discardedToday: 0 }, // Wave 11: filled by core
+        failures: [],
+        botsSeen: [],
       };
     });
     const hidden = analysisProjectIds(store); // analysis projects are not shown as normal projects

@@ -19,7 +19,48 @@ export interface MonitorView extends Monitor {
   /** Open items: `work` = te toca (yours), `waiting` = you wait on others, `doubt` = legacy unsure verdicts. */
   counts: { work: number; waiting: number; doubt: number };
   messages: Item[];
+  /** Wave 11: is the monitor reading? Counters are for today (local day of the core). */
+  health: MonitorHealth;
+  /** Wave 11: what could not be read or analysed and is no longer retried by itself. Newest first. */
+  failures: MonitorFailure[];
+  /** Wave 11: bots seen posting in its places (last 7 days), to pick which to ignore. */
+  botsSeen: string[];
 }
+
+export interface MonitorHealth {
+  /** ISO of the last pass that read every place of the monitor without error; null = never. */
+  checkedAt: string | null;
+  /** Messages read today from its places (humans + bots, top-level + replies). */
+  readToday: number;
+  /** Conversations analysed today that ended in te_toca. */
+  forYouToday: number;
+  /** Conversations the AI closed by itself today (autoClosed.at today). */
+  discardedToday: number;
+}
+
+/**
+ * Wave 11: one thing that failed. stage "fetch" = reading the place (nothing is lost: the cursor
+ * does not move, it is retried each pass and listed here once it failed 3 passes in a row);
+ * "context" = reading the thread/conversation of a message; "analysis" = the AI failed or gave no
+ * verdict. "context"/"analysis" stop retrying by themselves after 3 attempts and stay here.
+ */
+export interface MonitorFailure {
+  id: string;
+  monitorId: string;
+  placeId: string;
+  stage: "fetch" | "context" | "analysis";
+  /** Short human label: "#jurisprudencia · Dwight · 09:39 · «Segundo hallazgo…»" or "#ext-admin-scrapers · lectura del canal". */
+  label: string;
+  /** Error in plain words (<= 200 chars). */
+  error: string;
+  attempts: number;
+  lastAt: string;
+  /** Slack/Gmail link of the message when there is one. */
+  url?: string | null;
+}
+
+/** POST /monitors/:id/retry — retry one failure (failureId) or all of the monitor now. Returns AppState. */
+export interface RetryFailuresReq { failureId?: string }
 
 export interface AppState {
   demo: boolean;
@@ -121,8 +162,9 @@ export interface ItemActionReq {
    * Wave 8 (conversation items): "notMine" = "No es para mí…" (done + Correction not_mine with `reason`);
    * "undoAuto" = "Deshacer" on something the AI closed (open again + Correction was_mine with `reason`).
    * "done"/"reopen" on a conversation item also set conversation.userDecision.
+   * Wave 11: "seen" sets seenAt (first open in Monitores); no other change, idempotent.
    */
-  action: "done" | "snooze" | "reopen" | "draft" | "stopWaiting" | "keepWaiting" | "notMine" | "undoAuto";
+  action: "done" | "snooze" | "reopen" | "draft" | "stopWaiting" | "keepWaiting" | "notMine" | "undoAuto" | "seen";
   until?: string;
   draft?: string;
   /** notMine / undoAuto: optional words of the user (<= 300 chars). */
@@ -190,6 +232,8 @@ export interface MonitorReq {
   rule: string;
   places: { id: string; accountId: string; name: string; kind: string }[];
   notify: boolean;
+  /** Wave 11: bot names to skip (<= 30, each <= 80 chars). Omitted = keep current. */
+  ignoredBots?: string[];
 }
 
 export interface AiChoice {

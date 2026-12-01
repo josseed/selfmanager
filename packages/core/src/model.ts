@@ -45,6 +45,11 @@ export interface Monitor {
   rule: string;
   placeIds: Id[];
   notify: boolean;
+  /**
+   * Wave 11: bot posts in the monitored places are read too (top-level posts only; bot replies inside
+   * threads stay context). Bots listed here (by display name, case-insensitive) are skipped.
+   */
+  ignoredBots?: string[];
 }
 
 export type Verdict = "work" | "doubt" | "info" | "resolved";
@@ -115,6 +120,10 @@ export interface Item {
   conversation?: Conversation | null;
   /** Wave 8: per-message item replaced by a conversation item during migration (hidden everywhere). */
   supersededBy?: Id | null;
+  /** Wave 11: ISO, first time the user opened it in Monitores ("nuevo" until then). */
+  seenAt?: string | null;
+  /** Wave 11: the message that started it was posted by a bot (shown with a "bot" tag). */
+  fromBot?: boolean;
 }
 
 // ---- Wave 8: conversations analysed as a whole -----------------------------------------------
