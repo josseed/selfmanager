@@ -15,7 +15,7 @@ import { correctionLabel } from "@/lib/triage";
 import { ago } from "../util";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
 import { cn } from "@/lib/utils";
-import { chooseProvider, modelsOf, sameModel, type ModelChoice } from "@/lib/analysisModel";
+import { chooseModel, chooseProvider, EFFORT_LABELS, RECOMMENDED, effortsOf, modelsOf, sameModel, shownEffort, type ModelChoice } from "@/lib/analysisModel";
 import { T3Status } from "@/components/T3Status";
 import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
 import { Kbd } from "@/components/ui/kbd";
@@ -372,6 +372,8 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
 
   const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || !sameModel(model, view.model));
   const providers = view?.providers ?? [];
+  const levels = effortsOf(providers, model.provider, model.model);
+  const effort = shownEffort(providers, model);
   const selected = providers.find((p) => p.id === model.provider);
   // The built-in instance runs with T3's default login, not one of the accounts configured in T3.
   const builtinWarning = !!selected?.builtin && providers.some((p) => !p.builtin && p.driver === selected.driver);
@@ -428,12 +430,36 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
             <Row k="Modelo">
               <div role="group" aria-label="Modelo" className="flex flex-wrap gap-1.5">
                 {modelsOf(providers, model.provider).map((m) => (
-                  <button key={m} type="button" aria-pressed={model.model === m} onClick={() => setModel({ provider: model.provider, model: m })} className={`rounded-md border font-mono ${pill(model.model === m)}`}>
+                  <button key={m} type="button" aria-pressed={model.model === m} onClick={() => setModel(chooseModel(providers, model, model.provider, m))} className={`rounded-md border font-mono ${pill(model.model === m)}`}>
                     {m}
                   </button>
                 ))}
               </div>
             </Row>
+            {levels && (
+              <Row k="Razonamiento">
+                <div role="radiogroup" aria-label="Razonamiento" className="flex flex-wrap gap-1.5">
+                  {levels.options.map((e) => (
+                    <button
+                      key={e} type="button" role="radio" aria-checked={effort === e}
+                      onClick={() => setModel({ ...model, effort: e })}
+                      title={e === levels.default ? "El que usa T3 si no se elige otro" : undefined}
+                      className={`rounded-md border ${pill(effort === e)}`}
+                    >
+                      {EFFORT_LABELS[e] ?? e}{e === levels.default && <span className="ml-1 opacity-70">· T3</span>}
+                    </button>
+                  ))}
+                </div>
+              </Row>
+            )}
+            {(model.model !== RECOMMENDED.model || effort !== RECOMMENDED.effort) && (
+              <div className="flex flex-wrap items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
+                <span>Recomendado: <span className="font-mono">{RECOMMENDED.model}</span> con razonamiento {EFFORT_LABELS[RECOMMENDED.effort]}. Revisa ramas y PR y detecta sesiones ya reemplazadas por otras.</span>
+                {modelsOf(providers, model.provider).includes(RECOMMENDED.model) && (
+                  <button type="button" className="cursor-pointer underline underline-offset-2 hover:text-foreground" onClick={() => setModel({ provider: model.provider, model: RECOMMENDED.model, effort: RECOMMENDED.effort })}>Usar</button>
+                )}
+              </div>
+            )}
             <div className="flex items-center gap-3 px-3 py-2">
               <Button size="xs" variant={dirty ? "default" : "outline"} disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>
                 {busy ? "Guardando…" : "Guardar"}{dirty && !busy && <Kbd className="ml-1">⌘↵</Kbd>}

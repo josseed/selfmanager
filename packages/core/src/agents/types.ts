@@ -15,6 +15,14 @@ export interface Detection {
 export interface AgentModel {
   provider: string;
   model: string;
+  /** Reasoning effort ("low", "medium", "high"…); omitted = the model's default in T3. */
+  effort?: string;
+}
+
+/** Reasoning levels a model accepts in T3 and the one T3 uses when none is given. */
+export interface EffortOptions {
+  options: string[];
+  default: string | null;
 }
 
 /** A T3 provider instance (an account: Claude, Codex…) and its models. */
@@ -28,6 +36,8 @@ export interface ProviderModels {
   home?: string | null;
   /** T3's built-in instance of the driver (not an account the user configured in T3). */
   builtin?: boolean;
+  /** Reasoning levels per model (from T3's manifest); a model missing here takes no effort option. */
+  efforts?: Record<string, EffortOptions>;
 }
 
 export interface AgentAdapter {
