@@ -750,6 +750,14 @@ describe("rutas", () => {
     app = createApp({ store, token: "tok", adapter, dataDir });
   });
 
+  test("GET /agents/map trae las cuentas de T3 desde la primera respuesta (no la lista de respaldo)", async () => {
+    adapter.modelList = [{ id: "claudeAgent_x", name: "claude-x", models: ["m1", "m2"] }];
+    const res = await app.fetch(new Request("http://x/agents/map", { headers: { authorization: "Bearer tok" } }));
+    const providers = ((await res.json()) as AgentMap).analysis.providers;
+    expect(providers.map((p) => p.id)).toContain("claudeAgent_x");
+    expect(providers.find((p) => p.id === "claudeAgent_x")!.models).toEqual(["m1", "m2"]);
+  });
+
   test("POST /analysis/settings devuelve el mapa; 400 con carpeta inválida; 409 sin T3", async () => {
     const r = await call("/analysis/settings", { enabled: true, contextPath: ctx, model: SOL });
     expect(r.status).toBe(200);

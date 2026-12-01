@@ -456,7 +456,10 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         : [...got, message].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
       return json({ messages, focusId: message.id } satisfies ThreadRes);
     }
-    if (req.method === "GET" && pathname === "/agents/map") return json(topics.map(activeSpaceId()));
+    if (req.method === "GET" && pathname === "/agents/map") {
+      await analysis.ensureProviders(); // Ajustes reads the account list once: never answer with the fallback
+      return json(topics.map(activeSpaceId()));
+    }
     if (req.method === "GET" && pathname === "/agents/search") {
       const status = url.searchParams.get("status");
       if (status && !["working", "waiting", "done", "failed"].includes(status)) throw bad("invalid status");
