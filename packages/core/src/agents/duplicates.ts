@@ -179,10 +179,10 @@ export class DuplicateEngine {
       if (r.status === "working") {
         if (Date.parse(c.startedAt) < this.now() - STALE_CONTEXT_MS) fail("La preparación tardó demasiado");
       } else if (r.status === "waiting") fail("La preparación hizo una pregunta y no puede seguir");
-      else if (r.status === "failed") fail("El thread de preparación falló en T3");
+      else if (r.status === "failed") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? "El thread de preparación falló en T3");
       else {
         const parsed = parseContextReply(r.lastReply);
-        if (typeof parsed === "string") fail(parsed);
+        if (typeof parsed === "string") fail(this.o.analysis.limitError(d.spaceId, r.lastReply) ?? parsed);
         else this.setContext(d.id, { ...c, status: "done", title: parsed.title, text: parsed.text, error: null });
       }
     }

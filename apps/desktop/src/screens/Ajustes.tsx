@@ -364,6 +364,9 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
 
   const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || !sameModel(model, view.model));
   const providers = view?.providers ?? [];
+  const selected = providers.find((p) => p.id === model.provider);
+  // The built-in instance runs with T3's default login, not one of the accounts configured in T3.
+  const builtinWarning = !!selected?.builtin && providers.some((p) => !p.builtin && p.driver === selected.driver);
   const pill = (on: boolean) => `cursor-pointer px-2.5 py-1 text-xs ${on ? "bg-primary text-primary-foreground" : "hover:bg-accent"}`;
   return (
     <section>
@@ -389,15 +392,31 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
                 El proyecto {spaceName}-analisis de T3 trabaja en una carpeta propia de Self Manager que enlaza el CLAUDE.md, AGENTS.md y skills de esta carpeta. No se escribe nada en ella.
               </p>
             </div>
-            <Row k="Proveedor">
-              <div role="group" aria-label="Proveedor" className="flex flex-wrap divide-x overflow-hidden rounded-md border">
-                {providers.map((p) => (
-                  <button key={p.id} type="button" aria-pressed={model.provider === p.id} onClick={() => setModel(chooseProvider(providers, model, p.id))} className={pill(model.provider === p.id)}>
-                    {p.name}
-                  </button>
-                ))}
+            <div className="grid gap-1.5 px-3 py-2.5">
+              <span className="text-xs font-medium">Cuenta</span>
+              <div role="radiogroup" aria-label="Cuenta para analizar" className="grid gap-1">
+                {providers.map((p) => {
+                  const on = model.provider === p.id;
+                  return (
+                    <button
+                      key={p.id} type="button" role="radio" aria-checked={on} onClick={() => setModel(chooseProvider(providers, model, p.id))}
+                      className={`flex cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-1.5 text-left ${on ? "border-primary bg-primary/10" : "hover:bg-accent"}`}
+                    >
+                      <span className={`size-3 shrink-0 rounded-full border-[1.5px] ${on ? "border-4 border-primary" : "border-muted-foreground"}`} />
+                      <span className="text-xs font-medium">{p.name}</span>
+                      <span className="min-w-0 flex-1 truncate text-right font-mono text-[11px] text-muted-foreground">
+                        {p.home ? p.home.replace(/^\/Users\/[^/]+/, "~") : p.builtin ? "sesión por defecto de T3" : ""}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            </Row>
+              {builtinWarning && (
+                <p className="text-xs text-urgent">
+                  «{selected?.name}» usa la sesión por defecto de T3, que puede ser otra cuenta. Elige una de tus cuentas configuradas en T3.
+                </p>
+              )}
+            </div>
             <Row k="Modelo">
               <div role="group" aria-label="Modelo" className="flex flex-wrap gap-1.5">
                 {modelsOf(providers, model.provider).map((m) => (

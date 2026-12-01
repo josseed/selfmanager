@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createT3Adapter, DEFAULT_PROVIDERS, readModels } from "../src/agents/t3";
+import { createT3Adapter, DEFAULT_PROVIDERS, readAccounts, readModels } from "../src/agents/t3";
 import { AnalysisEngine, AnalysisError, analysisProjectIds, analysisTitle, loadQueue, parseReply, suggestedContextPath } from "../src/agents/analysis";
 import { TopicEngine } from "../src/agents/topics";
 import type { AgentAdapter, AgentModel } from "../src/agents/types";
@@ -701,6 +701,37 @@ describe("proveedor y modelo", () => {
       { id: "raro", name: "raro", models: ["m"] },
     ]);
     expect(readModels(join(dir, "no-existe.sqlite"))).toEqual(DEFAULT_PROVIDERS);
+
+    // Accounts: instances configured in T3's settings first (most used first), then the built-in ones.
+    const settings = join(dir, "settings.json");
+    const manifest = join(dir, "manifest.json");
+    writeFileSync(settings, JSON.stringify({ providerInstances: {
+      claudeAgent_b: { driver: "claudeAgent", displayName: "cuenta-b", enabled: true, config: { homePath: "/h/b" } },
+      raro: { driver: "claudeAgent", displayName: "Raro", config: {} },
+      codex_p: { driver: "codex", displayName: "Codex-p", config: { shadowHomePath: "/h/cx" } },
+      apagada: { driver: "claudeAgent", displayName: "x", enabled: false },
+      "../mal": { driver: "claudeAgent" },
+    } }));
+    writeFileSync(manifest, JSON.stringify({ manifest: { currentModels: { claudeAgent: ["c-3", "c-2"], codex: ["gpt-b", "gpt-z"] } } }));
+    expect(readAccounts(db, settings, manifest)).toEqual([
+      { id: "raro", name: "Raro", models: ["c-2", "c-3"], driver: "claudeAgent", home: null, builtin: false }, // used in threads
+      { id: "codex_p", name: "Codex-p", models: ["gpt-b", "gpt-z"], driver: "codex", home: "/h/cx", builtin: false },
+      { id: "claudeAgent_b", name: "cuenta-b", models: ["c-2", "c-3"], driver: "claudeAgent", home: "/h/b", builtin: false },
+      { id: "claudeAgent", name: "Claude (predeterminada de T3)", models: ["c-2", "c-3"], driver: "claudeAgent", home: null, builtin: true },
+      { id: "codex", name: "Codex (predeterminada de T3)", models: ["gpt-b", "gpt-z"], driver: "codex", home: null, builtin: true },
+    ]);
+    expect(readAccounts(db, join(dir, "no-existe.json"), manifest)).toEqual(readModels(db)); // no settings: as before
+  });
+
+  test("si la cuenta se quedó sin cuota, el error lo dice con el nombre de la cuenta", async () => {
+    adapter.modelList = [{ id: "claudeAgent_x", name: "claude-x", models: ["m1"] }];
+    await engine.setSettings("s1", { enabled: true, contextPath: ctx, model: { provider: "claudeAgent_x", model: "m1" } });
+    putSession("a", "pa", 50);
+    await engine.launchDue("s1");
+    adapter.finish("th1", "You've hit your weekly limit · resets 4pm", "failed");
+    await engine.poll();
+    expect(runs()[0]).toMatchObject({ status: "failed", error: "La cuenta «claude-x» llegó a su límite de uso. Elige otra cuenta en Ajustes → Análisis de sesiones." });
+    expect(engine.limitError("s1", "todo bien")).toBeNull();
   });
 });
 
