@@ -37,7 +37,7 @@ import {
   FIND_SYSTEM,
   findUser,
 } from "./prompts";
-import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ConversationInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, FindCandidate, FindOutput, ProjectBriefText } from "./types";
+import type { AgentContext, AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ConversationInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, FindCandidate, FindOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -123,6 +123,24 @@ const MAX_AREA_NAME = 40;
 const MAX_TOPIC_SUMMARY = 300;
 const MAX_TITLE = 90;
 const MAX_DRAFT = 4000;
+/** Budget for the T3 session in a draft prompt: the newest messages win. */
+const AGENT_CONTEXT_CHARS = 12_000;
+const AGENT_MESSAGE_CHARS = 6_000;
+
+/** The item's T3 session as an escaped data block; "" when there is none. Keeps the newest messages within budget. */
+export function agentBlock(agent?: AgentContext | null): string {
+  const msgs = (agent?.messages ?? []).filter((m) => m.text.trim());
+  if (!agent || !msgs.length) return "";
+  const out: string[] = [];
+  let left = AGENT_CONTEXT_CHARS;
+  for (const m of [...msgs].reverse()) {
+    if (left <= 0) break;
+    const t = m.text.trim().slice(0, Math.min(AGENT_MESSAGE_CHARS, left));
+    left -= t.length;
+    out.unshift(`<mensaje rol="${esc(m.role === "user" ? "usuario" : m.role === "assistant" ? "agente" : m.role)}">${esc(t)}</mensaje>`);
+  }
+  return `\n<sesion_agente estado="${esc(agent.status)}">\n${out.join("\n")}\n</sesion_agente>`;
+}
 const MAX_PROMPT = 8000;
 const VALID: ReadonlySet<string> = new Set<Verdict>(["work", "doubt", "info", "resolved"]);
 
@@ -277,12 +295,12 @@ export function createAI(rawBackend: Backend, opts: { record?: (c: CliCall) => v
       .join("\n");
   }
 
-  async function draft(item: Item, thread: Message[], me: string): Promise<string> {
+  async function draft(item: Item, thread: Message[], me: string, agent?: AgentContext | null): Promise<string> {
     const text = await backend.run({
       operation: "draft",
       tier: "smart",
       system: DRAFT_SYSTEM,
-      user: `<yo>${esc(me)}</yo>\n${itemBlock(item, thread)}\n\n<tarea>Escribe el borrador de respuesta del usuario al último mensaje que le corresponde.</tarea>`,
+      user: `<yo>${esc(me)}</yo>\n${itemBlock(item, thread)}${agentBlock(agent)}\n\n<tarea>Escribe el borrador de respuesta del usuario al último mensaje que le corresponde.</tarea>`,
       timeoutMs: DRAFT_TIMEOUT_MS,
     });
     return text.trim().slice(0, MAX_DRAFT);

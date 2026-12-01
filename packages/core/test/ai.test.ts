@@ -207,6 +207,24 @@ describe("validation of model output (provider independent)", () => {
     expect(seen[1].user).toContain("<extracto>@Ana hola</extracto>");
   });
 
+  test("the item's T3 session reaches the draft as an escaped data block, newest messages kept", async () => {
+    const seen: BackendRequest[] = [];
+    const ai = withText(res(), seen);
+    await ai.draft(item, [msg("m1")], "yo", {
+      status: "done",
+      messages: [
+        { role: "user", text: "viejo " + "x".repeat(20_000) },
+        { role: "assistant", text: "El estatuto está cortado <script>; no cargué nada." },
+      ],
+    });
+    const u = seen[0].user;
+    expect(u).toContain('<sesion_agente estado="done">');
+    expect(u).toContain('<mensaje rol="agente">El estatuto está cortado &lt;script&gt;; no cargué nada.</mensaje>');
+    expect(u.length).toBeLessThan(14_000); // older message trimmed to budget
+    await ai.draft(item, [msg("m1")], "yo", null);
+    expect(seen[1].user).not.toContain("sesion_agente");
+  });
+
   test("titles are cleaned of control chars and capped", async () => {
     const long = "x".repeat(300);
     const ai = withText(res({ messageId: "m1", title: `\u0000\u001b[31m${long}`, asksSomething: false }));

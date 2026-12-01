@@ -7,7 +7,7 @@ import { SEARCH_DEFAULT_LIMIT, SessionSearch } from "./agents/search";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
 import type { CliCall } from "./ai/shared";
-import type { AI, AiHost } from "./ai/types";
+import type { AgentContext, AI, AiHost } from "./ai/types";
 import { backfillUsage, recordUsage, usageFor } from "./usage";
 import { ConnectorRegistry } from "./connectors/registry";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
@@ -398,6 +398,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     } catch {
       return [item.message]; // context is best effort
     }
+  }
+
+  /** The item's T3 session as draft context: its recent messages, else the stored last reply. Best effort, null when none. */
+  async function agentContextOf(item: Item): Promise<AgentContext | null> {
+    const run = item.agentRun;
+    if (!run) return null;
+    if (adapter.readThread) {
+      try {
+        const messages = await adapter.readThread(run.sessionId, 30);
+        if (messages.some((m) => m.text.trim())) return { status: run.status, messages };
+      } catch {
+        /* fall back to the stored reply */
+      }
+    }
+    return run.reply ? { status: run.status, messages: [{ role: "assistant", text: run.reply }] } : null;
   }
 
   /** Wave 11: bot names to skip: <= 30, each <= 80 chars, trimmed, deduped (case-insensitive). Undefined = not given. */
@@ -916,7 +931,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       notDemo();
       const { account } = itemMessage(item);
       const model = await needAI(item.spaceId);
-      const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name));
+      const agent = await agentContextOf(item);
+      const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name, agent));
       return json(store.update("item", item.id, { draft: text }));
     }
 

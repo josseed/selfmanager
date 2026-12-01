@@ -108,8 +108,8 @@ export interface AI {
   classify(monitor: Pick<Monitor, "name" | "rule">, messages: Message[], me: string): Promise<Classification[]>;
   /** Title + asksSomething for direct messages / mentions (fast model, batched). */
   summarize(messages: Message[], me: string): Promise<Omit<Classification, "verdict">[]>;
-  /** Draft a reply in the conversation's language (capable model). */
-  draft(item: Item, thread: Message[], me: string): Promise<string>;
+  /** Draft a reply in the conversation's language (capable model). `agent`: the item's T3 session, as context. */
+  draft(item: Item, thread: Message[], me: string, agent?: AgentContext | null): Promise<string>;
   /** Write the instruction for "Enviar a T3" (capable model). */
   agentPrompt(item: Item, thread: Message[]): Promise<string>;
   /** Short brief of a project in Spanish (5-10 lines: what it is, parts, vocabulary) (capable model). */
@@ -156,4 +156,10 @@ export interface AiHost {
   providers(force?: boolean): Promise<AiProviderView[]>;
   /** `record` is called after every call of the returned AI (see CliCall in shared.ts). */
   forChoice(choice: AiChoice, record?: (call: CliCall) => void): AI;
+}
+
+/** What an agent (T3) did on an item, given to the draft as context. Messages oldest first. */
+export interface AgentContext {
+  status: string;
+  messages: { role: string; text: string }[];
 }
