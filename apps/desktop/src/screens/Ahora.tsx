@@ -6,6 +6,7 @@ import { tomorrowAt9, type AhoraTab, type QueueCtl } from "@/lib/queue";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import { SENT_NOTE_SHORT, isReanalyzing, staysAfterReply } from "@/lib/replyBox";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/PageHeader";
@@ -396,7 +397,12 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
     try {
       await api.reply(item.id, text);
       setSendOpen(false);
-      refresh(); // the item leaves Ahora once the core marks it done
+      if (staysAfterReply(item)) {
+        // A conversation stays: the box clears and the AI analyses it again (it moves by itself).
+        saved.current = ""; // the core cleared the stored draft
+        setDraft("");
+      }
+      refresh(); // other items leave Ahora once the core marks them done
     } catch {
       setError("No se pudo enviar la respuesta. No se envió nada.");
       setSendOpen(false);
@@ -455,7 +461,9 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
             <Textarea id="reply" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && message && text && !sending) { e.preventDefault(); setSendOpen(true); }
             }} placeholder={message ? "Escribe tu respuesta o pídele un borrador a la IA…" : undefined} />
-            <span className="text-[11px] text-muted-foreground">Borrador: nunca se envía solo</span>
+            <span className="text-[11px] text-muted-foreground">
+              {isReanalyzing(item) ? SENT_NOTE_SHORT : "Borrador: nunca se envía solo"}
+            </span>
             {asBot && (
               <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>
             )}

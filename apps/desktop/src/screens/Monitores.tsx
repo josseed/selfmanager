@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ExternalLink, LoaderCircle, MessageCircleQuestion, Settings2, TriangleAlert } from "lucide-react";
 import { Conversation } from "@/components/Conversation";
+import { REPLY_BOX_ID, ReplyBox } from "@/components/ReplyBox";
+import { selectionAfterRefresh } from "@/lib/replyBox";
 import { SendToT3 } from "@/components/SendToT3";
 import { openExternal } from "@/lib/open";
 import { api, type AppState, type Item, type MonitorFailure, type MonitorView } from "../api";
@@ -31,9 +33,16 @@ function save(key: string, v: string | null) {
   try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* storage unavailable */ }
 }
 
+function replyable(state: AppState, item: Item): boolean {
+  const m = item.message;
+  if (!m) return false;
+  const account = state.accounts.find((a) => a.id === m.accountId);
+  return !!account && !!state.connectors.find((c) => c.kind === account.kind)?.canReply;
+}
+
 const SOURCE_LABEL: Record<string, string> = { slack: "Abrir en Slack" };
 
-export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; refresh: () => void; onOpenInAhora: (id: string) => void }) {
+export function Monitores({ state, onState, refresh }: { state: AppState; onState: (s: AppState) => void; refresh: () => void }) {
   const [tabRaw, setTabRaw] = useState<string>(() => load(TAB_KEY) ?? ALL);
   const [fuenteRaw, setFuenteRaw] = useState<string | null>(() => load(FUENTE_KEY));
   const [selId, setSelId] = useState<string | null>(null);
@@ -58,6 +67,12 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
   const groups = useMemo(() => groupItems(scope), [scope]);
   const order = useMemo(() => flatOrder(scope), [scope]);
   const ids = useMemo(() => order.map((x) => x.item.id), [order]);
+  // A reply can move the item to another group or out of the list: keep it selected while listed, else the next one.
+  const prevIds = useRef<string[]>(ids);
+  useEffect(() => {
+    if (selId && !ids.includes(selId)) setSelId(selectionAfterRefresh(prevIds.current, ids, selId));
+    prevIds.current = ids;
+  }, [ids, selId]);
   const effId = selId && ids.includes(selId) ? selId : (ids[0] ?? null);
   const current = order.find((x) => x.item.id === effId) ?? null;
   const showMonitor = tab === ALL;
@@ -84,7 +99,8 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
     } catch { setError("No se pudo marcar como listo."); }
   }, [ids, refresh]);
 
-  const canReply = !!current && state.queue.some((q) => q.item.id === current.item.id);
+  // The reply box shows for messages whose account's connector can send replies.
+  const canReply = !!current && replyable(state, current.item);
   const canSendT3 = !!current && !current.item.agentRun;
   const canDismiss = !!current && !!current.item.conversation && current.item.state !== "done";
   const dialogOpen = t3Open || notMineOpen || editing !== null || panel !== null;
@@ -97,13 +113,13 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
       else if (k === "arrowup" || k === "k") { e.preventDefault(); setSelId(moveSelection(ids, effId, -1)); }
       else if (!current) return;
       else if (k === "t" && canSendT3) { e.preventDefault(); setT3Open(true); }
-      else if (k === "r" && canReply) { e.preventDefault(); onOpenInAhora(current.item.id); }
+      else if (k === "r" && canReply) { e.preventDefault(); document.getElementById(REPLY_BOX_ID)?.focus(); }
       else if (k === "e") { e.preventDefault(); void done(current.item.id); }
       else if (k === "n" && canDismiss) { e.preventDefault(); setNotMineOpen(true); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dialogOpen, ids, effId, current, canSendT3, canReply, canDismiss, done, onOpenInAhora]);
+  }, [dialogOpen, ids, effId, current, canSendT3, canReply, canDismiss, done]);
 
   return (
     <>
@@ -187,7 +203,6 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
                 canReply={canReply}
                 canDismiss={canDismiss}
                 onT3={() => setT3Open(true)}
-                onReply={() => onOpenInAhora(current.item.id)}
                 onDone={() => void done(current.item.id)}
                 onNotMine={() => setNotMineOpen(true)}
                 showMonitor={showMonitor}
@@ -298,11 +313,12 @@ function RunTag({ status }: { status: NonNullable<Item["agentRun"]>["status"] })
   }
 }
 
-function Detail({ x, state, refresh, canReply, canDismiss, onT3, onReply, onDone, onNotMine, showMonitor }: {
+function Detail({ x, state, refresh, canReply, canDismiss, onT3, onDone, onNotMine, showMonitor }: {
   x: InboxItem; state: AppState; refresh: () => void; canReply: boolean; canDismiss: boolean;
-  onT3: () => void; onReply: () => void; onDone: () => void; onNotMine: () => void; showMonitor: boolean;
+  onT3: () => void; onDone: () => void; onNotMine: () => void; showMonitor: boolean;
 }) {
   const m = x.item;
+  const [rev, setRev] = useState(0);
   const run = m.agentRun;
   const original = m.message?.url || m.url;
   const originalLabel = SOURCE_LABEL[m.source.toLowerCase().split(/[\s·:/]/)[0] ?? ""] ?? "Abrir original";
@@ -319,12 +335,12 @@ function Detail({ x, state, refresh, canReply, canDismiss, onT3, onReply, onDone
       {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {!run && <Button size="xs" onClick={onT3}>Enviar a T3<Kbd className="ml-1">T</Kbd></Button>}
-        {canReply && <Button variant="outline" size="xs" onClick={onReply}>Responder<Kbd className="ml-1">R</Kbd></Button>}
         <Button variant="outline" size="xs" onClick={onDone}>Listo<Kbd className="ml-1">E</Kbd></Button>
         {original && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
         {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onNotMine}>No es para mí…<Kbd className="ml-1">N</Kbd></Button>}
       </div>
-      {m.message ? <Conversation itemId={m.id} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+      {m.message ? <Conversation itemId={m.id} version={rev} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+      {canReply && <ReplyBox item={m} state={state} onSent={() => { setRev((n) => n + 1); refresh(); }} />}
       <span className="text-[11.5px] text-muted-foreground">↑↓ para moverte · el siguiente se abre solo al marcar Listo</span>
     </article>
   );

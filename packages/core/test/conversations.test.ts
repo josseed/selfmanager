@@ -791,9 +791,9 @@ describe("inputs", () => {
     ai.script = (c) => (c.messages.some((x) => x.mine) ? { status: "resuelto", why: "Respondiste" } : {});
     expect((await call("POST", `/items/${D1}/reply`, { text: "listo" })).status).toBe(200);
     await app.conversations.drain();
-    // The reply itself closed it (your click), so it is not "se ordenó solo": it goes to Resueltas.
-    expect(item(D1)).toMatchObject({ state: "done", conversation: { status: "resuelto", autoClosed: null } });
-    expect((await getState()).resolved.map((i) => i.id)).toEqual([D1]);
+    // The reply no longer closes it: the forced re-analysis (with the sent message) does, so it is "se ordenó solo".
+    expect(item(D1)).toMatchObject({ state: "done", conversation: { status: "resuelto" } });
+    expect(item(D1).conversation!.autoClosed).toBeTruthy();
   });
 
   test("monitor messages touch with the monitor: rule in the input, verdict mapping, notify", async () => {

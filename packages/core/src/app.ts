@@ -297,6 +297,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       connectors: await Promise.all(
         registry.list().map(async (c) => ({
           ...c.info,
+          // Whether POST /items/:id/reply works for this connector (the UI shows the reply box only then).
+          canReply: !!c.sendReply,
           // Only connectors with app-scope fields need an installation-wide secret.
           appConfigured: c.info.fields.some((f) => f.scope === "app") ? await hasSecret(`connector:${c.info.kind}`) : true,
         })),
@@ -878,7 +880,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const text = str(await readBody(), "text", 20_000)!;
       const { message, account, connector } = itemMessage(item);
       if (!connector.sendReply) throw bad("connector cannot send replies");
-      if (item.repliedAt || sending.has(item.id)) throw new HttpError(409, "already replied");
+      // Conversation items take any number of replies (the AI re-analyses after each); the rest only one.
+      if ((!item.conversation && item.repliedAt) || sending.has(item.id)) throw new HttpError(409, "already replied");
       sending.add(item.id);
       let sent: Message | void;
       try {
@@ -886,6 +889,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         sent = await connectorCall(() => connector.sendReply!(account, message, text));
       } finally {
         sending.delete(item.id);
+      }
+      if (item.conversation) {
+        // Conversation item: stays where it is; the AI re-analyses it now (with the sent message) and moves it.
+        const at = new Date().toISOString();
+        const updated = store.update("item", item.id, { repliedAt: at, draft: null })!;
+        engine.reanalyzeAfterReply(account, updated, sent || undefined);
+        return json(updated);
       }
       // If what you sent asks something, follow it (reads only; never blocks or fails the reply).
       if (sent) engine.trackReply(account, item, sent);
