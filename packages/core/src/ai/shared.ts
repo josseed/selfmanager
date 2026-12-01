@@ -33,8 +33,11 @@ import {
   esc,
   messageBlock,
   messagesBlock,
+  FIND_SCHEMA,
+  FIND_SYSTEM,
+  findUser,
 } from "./prompts";
-import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ConversationInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, ProjectBriefText } from "./types";
+import type { AI, AreasInput, AreasOutput, BriefInput, Classification, ClusterInput, ConversationInput, ClusterOutput, ConversationVerdict, DigestInput, DigestOutput, FindCandidate, FindOutput, ProjectBriefText } from "./types";
 
 export { AIError };
 
@@ -82,6 +85,8 @@ export const DRAFT_TIMEOUT_MS = 120_000;
 export const DIGEST_BATCH = 10;
 const DIGEST_TIMEOUT_MS = 90_000;
 const CLUSTER_TIMEOUT_MS = 180_000;
+const FIND_TIMEOUT_MS = 90_000;
+const MAX_FIND = 8;
 const ANALYZE_BATCH = 6;
 const ANALYZE_TIMEOUT_MS = 180_000;
 const CONV_STATUS: ReadonlySet<string> = new Set<ConvStatus>(["te_toca", "esperas", "resuelto", "info"]);
@@ -414,5 +419,29 @@ export function createAI(rawBackend: Backend): AI {
     return out;
   }
 
-  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas, analyze };
+  async function findSessions(query: string, candidates: FindCandidate[]): Promise<FindOutput[]> {
+    if (!candidates.length) return [];
+    const text = await backend.run({
+      tier: "fast",
+      system: FIND_SYSTEM,
+      user: findUser(query, candidates),
+      schema: FIND_SCHEMA,
+      timeoutMs: FIND_TIMEOUT_MS,
+    });
+    const known = new Set(candidates.map((c) => c.id));
+    const seen = new Set<string>();
+    const out: FindOutput[] = [];
+    const results = parseJson(text).results;
+    for (const r of Array.isArray(results) ? results : []) {
+      if (!r || typeof r !== "object") continue;
+      const o = r as Record<string, unknown>;
+      if (typeof o.id !== "string" || !known.has(o.id) || seen.has(o.id)) continue;
+      seen.add(o.id);
+      out.push({ id: o.id, reason: flat(o.reason, 160) });
+      if (out.length >= MAX_FIND) break;
+    }
+    return out;
+  }
+
+  return { ready: () => backend.ready(), classify, summarize, draft, agentPrompt, brief, digest, cluster, areas, analyze, findSessions };
 }

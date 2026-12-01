@@ -41,6 +41,13 @@ export class Store {
       );
       CREATE INDEX IF NOT EXISTS docs_kind_space ON docs(kind, space_id);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      -- Wave 10: content index of T3 sessions for search (see agents/search.ts). norm is text
+      -- lowercased without accents, same length, searched with instr().
+      CREATE TABLE IF NOT EXISTS session_index (
+        session_id TEXT PRIMARY KEY, space_id TEXT NOT NULL, project_id TEXT NOT NULL,
+        session_updated_at TEXT NOT NULL, text TEXT NOT NULL, norm TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS session_index_space ON session_index(space_id);
     `);
   }
 

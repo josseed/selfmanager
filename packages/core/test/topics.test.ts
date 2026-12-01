@@ -17,6 +17,9 @@ const NOW = Date.parse("2026-06-01T00:00:00Z");
 const daysAgo = (d: number) => new Date(NOW - d * 86_400_000).toISOString();
 
 class FakeAI implements AI {
+  async findSessions(): Promise<never[]> {
+    return [];
+  }
   async analyze(): Promise<never[]> {
     return [];
   }

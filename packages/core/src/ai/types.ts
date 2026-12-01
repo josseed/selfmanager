@@ -125,6 +125,28 @@ export interface AI {
    * answered invalidly are omitted (the caller keeps their previous state and retries later).
    */
   analyze(profile: string, corrections: Correction[], conversations: ConversationInput[], me: string): Promise<ConversationVerdict[]>;
+  /**
+   * Wave 10: which of the candidate sessions fit the user's description, best first, each with a short
+   * reason (fast model, one call). Only ids from `candidates`; the rest is dropped.
+   */
+  findSessions(query: string, candidates: FindCandidate[]): Promise<FindOutput[]>;
+}
+
+/** Wave 10: one candidate session for "Buscar con IA". All DATA. */
+export interface FindCandidate {
+  id: string; // echoed back
+  title: string;
+  project: string;
+  topic: string;
+  summary: string;
+  /** A short piece of the thread around the match, "" when none. */
+  snippet: string;
+}
+
+export interface FindOutput {
+  id: string;
+  /** One line in Spanish: why this session fits. */
+  reason: string;
 }
 
 /** What the core talks to: detection plus one AI per (provider, account) choice. */
