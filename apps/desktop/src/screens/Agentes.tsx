@@ -7,12 +7,13 @@ import { statusParam, type StatusFilter } from "@/lib/sessionSearch";
 import { openExternal } from "@/lib/open";
 import { PageHeader } from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
-import { BubbleMap } from "@/components/agents/BubbleMap";
+import { WorkList } from "@/components/agents/WorkList";
 import { AreaPanel } from "@/components/agents/AreaPanel";
 import { AreaDialog } from "@/components/agents/AreaDialog";
 import { TopicDetail, UNSORTED_ID } from "@/components/agents/TopicDetail";
 import { countsOf, plural, recentOnly } from "@/lib/topics";
 import { groupByArea } from "@/lib/areas";
+import { buildWorkList, reviewCount } from "@/lib/workList";
 
 const POLL_BUSY_MS = 3000;
 const POLL_IDLE_MS = 30000;
@@ -26,10 +27,11 @@ function progressLabel(p: AgentMap["progress"], analyzing: number): string | nul
   }
 }
 
-type View = "areas" | "bubbles";
+type View = "areas" | "list";
 const VIEW_KEY = "selfmanager.agentes.view";
+// A saved "bubbles" (removed view) falls back to "areas".
 function loadView(): View {
-  try { return localStorage.getItem(VIEW_KEY) === "bubbles" ? "bubbles" : "areas"; } catch { return "areas"; }
+  try { return localStorage.getItem(VIEW_KEY) === "list" ? "list" : "areas"; } catch { return "areas"; }
 }
 
 const RECENT_KEY = "selfmanager.agentes.recent";
@@ -179,6 +181,7 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
   }, [map, openTopicId, openTopic]);
 
   const hasSin = !!sin && sin.sessions.length > 0;
+  const toReview = useMemo(() => reviewCount(buildWorkList(topics, areas, hasSin ? sin : null)), [topics, areas, sin, hasSin]);
   const editArea = areas.find((a) => a.id === editAreaId) ?? null;
   const noProjects = state.agents.projects.length === 0;
   const label = map ? progressLabel(map.progress, map.analysis.running) : null;
@@ -239,11 +242,15 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
         )}
         {!noProjects && (
           <div role="radiogroup" aria-label="Vista" className="flex overflow-hidden rounded-md border text-[11px]">
-            {([["areas", "Áreas"], ["bubbles", "Burbujas"]] as const).map(([v, text]) => (
+            {([["areas", "Áreas"], ["list", "Lista"]] as const).map(([v, text]) => (
               <button
                 key={v} type="button" role="radio" aria-checked={view === v} onClick={() => setView(v)}
+                title={v === "list" ? "Lo que hay que revisar, lo que se está trabajando y lo pendiente" : undefined}
                 className={`cursor-pointer px-2 py-[3px] ${view === v ? "bg-accent font-medium text-foreground" : "text-muted-foreground hover:text-foreground"}`}
-              >{text}</button>
+              >
+                {text}
+                {v === "list" && toReview > 0 && <span className="ml-1 font-semibold text-urgent tabular-nums" aria-label={`${toReview} por revisar`}>{toReview}</span>}
+              </button>
             ))}
           </div>
         )}
@@ -271,11 +278,12 @@ export function Agentes({ state, initialQuery }: { state: AppState; initialQuery
             )}
             {(panels.length > 0 || others.length > 0 || hasSin) && (
               <>
-                {view === "bubbles" ? (
-                  <>
-                    <p className="mb-3 text-[11px] text-muted-foreground">tamaño = sesiones · color = área · anillo naranja = necesita atención · anillo azul = trabajando</p>
-                    <BubbleMap panels={panels} others={others} sin={hasSin ? sin : null} onOpenTopic={setOpenTopicId} onEditArea={setEditAreaId} />
-                  </>
+                {view === "list" ? (
+                  <WorkList
+                    topics={topics} areas={areas} sin={hasSin ? sin : null} onOpenTopic={setOpenTopicId}
+                    onDismiss={(id, dismissed) => void run(() => mapApi.dismissSession(id, dismissed))}
+                    onMove={(id, topicId) => void run(() => mapApi.moveSession(id, topicId))}
+                  />
                 ) : (
                 <>
                 <p className="mb-3 flex flex-wrap items-center gap-x-3 text-[11px] text-muted-foreground">

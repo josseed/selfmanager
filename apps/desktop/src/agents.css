@@ -31,35 +31,7 @@
   0% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--info) 60%, transparent); }
   100% { box-shadow: 0 0 0 8px transparent; }
 }
-/* Burbujas: SVG map. Colors come from the area group's --h and tint vars. */
-.bub-area { --a-title: var(--a-title-l); --b-disc: 9%; --b-fill: 26%; --b-ring: 55%; }
-.dark .bub-area { --a-title: var(--a-title-d); --b-disc: 12%; --b-fill: 34%; --b-ring: 60%; }
-.bub-disc { fill: color-mix(in oklab, var(--h) var(--b-disc), transparent); stroke: color-mix(in oklab, var(--h) 28%, transparent); stroke-width: 1; }
-.bub-title { fill: var(--a-title); }
-.bub-sub { fill: var(--a-title); opacity: 0.75; }
-.bub-label { cursor: pointer; outline: none; }
-.bub-label:hover .bub-title, .bub-label:focus-visible .bub-title { text-decoration: underline; }
-.bub-topic { cursor: pointer; outline: none; transition: opacity 0.12s; }
-.bub-dot { fill: color-mix(in oklab, var(--h) var(--b-fill), transparent); stroke: color-mix(in oklab, var(--h) var(--b-ring), transparent); stroke-width: 1.5; }
-.bub-topic.attn .bub-dot { stroke: var(--urgent); stroke-width: 2.75; }
-.bub-topic.live .bub-dot { stroke: var(--info); stroke-width: 2.75; }
-.bub-topic:hover .bub-dot, .bub-topic:focus-visible .bub-dot { stroke-width: 3.5; }
-.bub-topic:focus-visible .bub-dot { stroke-dasharray: 5 3; }
-.bub-topic.dim { opacity: 0.5; }
-.bub-topic.dim:hover, .bub-topic.dim:focus-visible { opacity: 0.9; }
-.bub-name, .bub-count { fill: var(--a-title); pointer-events: none; }
-.bub-count { opacity: 0.8; }
-.bub-pulse {
-  fill: none; stroke: var(--info); stroke-width: 2; pointer-events: none;
-  transform-box: fill-box; transform-origin: center; animation: bub-pulse 1.8s ease-out infinite;
-}
-@keyframes bub-pulse {
-  0% { transform: scale(1); opacity: 0.6; }
-  100% { transform: scale(1.35); opacity: 0; }
-}
 @media (prefers-reduced-motion: reduce) {
-  .bub-pulse { animation: none; opacity: 0; }
-  .bub-topic { transition: none; }
   .area-card.live::after { animation: none; }
   .area-card { transition: none; }
   .area-card:hover { transform: none; }
