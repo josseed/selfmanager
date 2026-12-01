@@ -26,6 +26,9 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       return { id: s.placeId, accountId: s.accountId, name: s.name, kind: s.placeKind, accountKind: s.accountKind, accountName: s.accountName };
     }),
   );
+  const [ignored, setIgnored] = useState<string[]>(monitor?.ignoredBots ?? []);
+  const [confirmDel, setConfirmDel] = useState(false);
+  const botNames = useMemo(() => [...new Set([...(monitor?.botsSeen ?? []), ...(monitor?.ignoredBots ?? [])])].sort((a, b) => a.localeCompare(b)), [monitor]);
   const [loaded, setLoaded] = useState<Record<string, Place[] | "loading" | "error">>({});
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
@@ -70,6 +73,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       name: name.trim(),
       rule: rule.trim(),
       notify,
+      ignoredBots: ignored,
       places: sources.map((s) => ({ id: s.id, accountId: s.accountId, name: s.name, kind: kindOf(s) })),
     };
     try {
@@ -79,6 +83,13 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       setError("No se pudo guardar el monitor.");
       setBusy(false);
     }
+  };
+
+  const remove = async () => {
+    if (!monitor) return;
+    setBusy(true);
+    setError(null);
+    try { onState(await api.removeMonitor(monitor.id)); onClose(); } catch { setError("No se pudo eliminar el monitor."); setBusy(false); setConfirmDel(false); }
   };
 
   return (
@@ -148,9 +159,33 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
               </div>
             )}
           </div>
+
+          {botNames.length > 0 && (
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs text-muted-foreground">Bots ignorados</span>
+              <p className="text-xs text-muted-foreground">El monitor lee lo que publican los bots en el canal; marca los que solo meten ruido.</p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {botNames.map((b) => (
+                  <label key={b} className="flex items-center gap-2 text-[13px]">
+                    <input type="checkbox" checked={ignored.includes(b)} onChange={(e) => setIgnored((cur) => e.target.checked ? [...cur, b] : cur.filter((x) => x !== b))} className="size-3.5 accent-[var(--primary)]" />
+                    {b}
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
-        <DialogFooter>
+        <DialogFooter className="sm:items-center">
+          {monitor && (confirmDel ? (
+            <span className="mr-auto flex items-center gap-1">
+              <span className="text-xs text-muted-foreground">¿Eliminar este monitor?</span>
+              <Button variant="outline" size="xs" disabled={busy} onClick={remove}>Sí, eliminar</Button>
+              <Button variant="ghost" size="xs" onClick={() => setConfirmDel(false)}>No</Button>
+            </span>
+          ) : (
+            <Button variant="ghost" size="xs" className="mr-auto text-muted-foreground" onClick={() => setConfirmDel(true)}>Eliminar monitor</Button>
+          ))}
           <Button variant="outline" onClick={onClose}>Cancelar</Button>
           <Button disabled={busy || !valid} onClick={save}>{monitor ? "Guardar" : "Crear monitor"}<Kbd className="ml-1">⌘↵</Kbd></Button>
         </DialogFooter>
