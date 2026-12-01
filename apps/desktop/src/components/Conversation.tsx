@@ -10,7 +10,7 @@ const cache = new Map<string, ThreadRes>(); // per item id, in memory
 const VISIBLE = 6;
 
 /** The conversation around an item's message, loaded lazily and cached per item. */
-export function Conversation({ itemId }: { itemId: string }) {
+export function Conversation({ itemId, version = 0 }: { itemId: string; version?: number }) {
   const [data, setData] = useState<ThreadRes | null>(cache.get(itemId) ?? null);
   const [loading, setLoading] = useState(!cache.has(itemId));
   const [failed, setFailed] = useState(false);
@@ -27,6 +27,8 @@ export function Conversation({ itemId }: { itemId: string }) {
   }, [itemId]);
 
   useEffect(() => { if (!cache.has(itemId)) void load(); }, [itemId, load]);
+  // A reply was sent from here: read the conversation again (the new message is in it).
+  useEffect(() => { if (version > 0) void load(); }, [version, load]);
 
   const msgs = data?.messages ?? [];
   const hidden = all ? 0 : Math.max(0, msgs.length - VISIBLE);

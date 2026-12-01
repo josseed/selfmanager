@@ -226,6 +226,18 @@ export class MessageEngine {
     });
   }
 
+  /** A reply sent on a conversation item: forced, immediate re-analysis of that same conversation (includes the sent message). */
+  reanalyzeAfterReply(account: Account, item: Item, sent?: Message) {
+    const conv = item.conversation;
+    if (!conv) return;
+    if (sent) {
+      this.conversations.touch(account, { ...sent, mine: true, placeId: sent.placeId ?? item.message?.placeId ?? null, threadKey: sent.threadKey || item.message?.threadKey || "" }, { ref: conv.ref, monitorId: item.monitorId, force: true });
+    } else {
+      this.conversations.retouch(item.id);
+    }
+    void this.conversations.drain({ force: true, only: new Set([item.id]) });
+  }
+
   private async monitor(connector: MessageConnector, account: Account, mon: Monitor, places: Place[]) {
     const { store } = this.o;
     const key = monitorKey(mon.id, account.id);

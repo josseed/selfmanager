@@ -115,7 +115,7 @@ export interface AppState {
     error: string | null;
   };
   /** Wave 2: connectors available to connect (Slack, Google, Discord…). */
-  connectors: (ConnectorInfo & { appConfigured: boolean })[];
+  connectors: (ConnectorInfo & { appConfigured: boolean; canReply: boolean })[];
   /**
    * AI through the user's own logged-in CLI (Claude Code or Codex), never an API key.
    * An "account" is a CLI config folder (~/.claude, ~/.claude-work, ~/.codex-personal…).
@@ -259,8 +259,14 @@ export type GenerateDraftReq = Record<string, never>;
 
 /**
  * POST /items/:id/reply — THE ONLY route that sends a message to Slack/Discord/Gmail.
- * Called only from the user's explicit "Enviar" click. Sends `text` in the original thread,
- * sets repliedAt and marks the item done. Returns the Item.
+ * Called only from the user's explicit "Enviar" click / ⌘↵. Sends `text` in the original thread
+ * (a top-level message gets a new thread). Never retried automatically.
+ * - Conversation items (`item.conversation`): any number of replies; the item is NOT marked done.
+ *   Sets repliedAt (last send), clears the draft and forces an immediate re-analysis of the
+ *   conversation including the sent message; the AI then moves the item. 409 only while another
+ *   send of the same item is in flight.
+ * - Other items: sets repliedAt and marks the item done; a second reply is a 409.
+ * Returns the Item.
  */
 export interface ReplyReq { text: string }
 

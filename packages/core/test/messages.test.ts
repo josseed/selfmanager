@@ -589,14 +589,56 @@ describe("replies", () => {
 
     const r = await call("POST", `/items/${id}/reply`, { text: "hecho" });
     expect(r.status).toBe(200);
-    expect(r.body).toMatchObject({ state: "done" });
+    expect(r.body).toMatchObject({ state: "open" }); // a conversation item is not closed by the reply
     expect(r.body.repliedAt).toBeTruthy();
     expect(conn.calls.send).toBe(1);
     expect(conn.sent).toEqual(["hecho"]);
 
-    // Never twice, and the sync never sends on its own.
-    expect((await call("POST", `/items/${id}/reply`, { text: "otra vez" })).status).toBe(409);
+    // The sync never sends on its own.
     await tick();
+    expect(conn.calls.send).toBe(1);
+  });
+
+  test("conversation item: several replies allowed, not done, re-analysis forced with the sent message, no extra item", async () => {
+    const { id } = await withItem();
+    const before = store.list("item").length;
+    (conn as { sendReply: unknown }).sendReply = async (_a: Account, m: Message, text: string) => {
+      conn.calls.send++;
+      conn.sent.push(text);
+      return { ...m, id: `${m.id}-sent${conn.calls.send}`, author: "Yo", text, at: new Date().toISOString() };
+    };
+    const seenBatches: string[][] = [];
+    const orig = ai.analyze.bind(ai);
+    ai.analyze = async (p: string, c: unknown, inputs: ConversationInput[]) => (seenBatches.push(inputs.flatMap((i) => i.messages.map((x) => x.text))), orig(p, c, inputs));
+    const r1 = await call("POST", `/items/${id}/reply`, { text: "uno" });
+    expect(r1.status).toBe(200);
+    expect(r1.body).toMatchObject({ state: "open", draft: null });
+    expect((await call("POST", `/items/${id}/reply`, { text: "dos" })).status).toBe(200);
+    await app.conversations.drain();
+    expect(conn.sent).toEqual(["uno", "dos"]);
+    expect(seenBatches.flat()).toContain("dos");
+    expect(store.get("item", id)!.conversation!.analyzedAt).toBeTruthy();
+    expect(store.list("item").filter((i) => i.origin === "outgoing")).toHaveLength(0);
+    expect(store.list("item").length).toBe(before);
+  });
+
+  test("a reply to a non-conversation item still marks it done and allows only one", async () => {
+    const { id } = await withItem();
+    const it = store.get("item", id)!;
+    store.put("item", { ...it, id: "legacy", conversation: undefined });
+    expect((await call("POST", "/items/legacy/reply", { text: "hecho" })).body).toMatchObject({ state: "done" });
+    expect((await call("POST", "/items/legacy/reply", { text: "otra" })).status).toBe(409);
+  });
+
+  test("two sends at the same time: the second is a 409", async () => {
+    const { id } = await withItem();
+    let release!: () => void;
+    (conn as { sendReply: unknown }).sendReply = () => new Promise<void>((r) => { release = r; conn.calls.send++; });
+    const first = call("POST", `/items/${id}/reply`, { text: "uno" });
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await call("POST", `/items/${id}/reply`, { text: "dos" })).status).toBe(409);
+    release();
+    expect((await first).status).toBe(200);
     expect(conn.calls.send).toBe(1);
   });
 

@@ -95,14 +95,6 @@ export function App() {
     followUp: (action) => { if (heroId) void act(heroId, { action }); },
   };
 
-  /** "Responder" from Monitores: open Ahora on the pendientes tab with this item as the hero. */
-  const openInAhora = useCallback((id: string) => {
-    setTab("pendientes");
-    setSelected(id);
-    setCursorId(null);
-    setView("ahora");
-  }, []);
-
   useEffect(() => { if (view !== "agentes") setAgentesQuery(undefined); }, [view]);
 
   const switchSpace = async (id: string) => {
@@ -152,7 +144,7 @@ export function App() {
         <Sidebar state={state} view={view} setView={setView} onSwitchSpace={switchSpace} openPalette={() => setPalette(true)} />
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
-          {view === "monitores" && <Monitores state={state} onState={setState} refresh={refresh} onOpenInAhora={openInAhora} />}
+          {view === "monitores" && <Monitores state={state} onState={setState} refresh={refresh} />}
           {view === "agentes" && <Agentes state={state} initialQuery={agentesQuery} />}
           {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>
