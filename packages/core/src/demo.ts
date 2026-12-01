@@ -221,7 +221,7 @@ function seedUsage(store: Store, now: Date, spaceId: string) {
     { op: "findSessions", tier: "fast", cost: 0.006, out: 200, ms: 5000 },
   ];
   for (let i = 0; i < 90; i++) {
-    const o = ops[(i * 7 + 3) % ops.length]!;
+    const o = ops[(i * 3 + (i >> 1)) % ops.length]!;
     const k = 0.6 + ((i * 37) % 80) / 100;
     const claude = i % 5 !== 4;
     const failed = i % 23 === 11;
