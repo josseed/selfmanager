@@ -25,6 +25,7 @@ export function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [error, setError] = useState(false);
   const [view, setView] = useState<View>(initialView);
+  const [agentesQuery, setAgentesQuery] = useState<{ q: string; n: number } | undefined>();
   const [palette, setPalette] = useState(() => new URLSearchParams(window.location.search).get("palette") === "1");
   const [selected, setSelected] = useState<string | null>(null);
   const [cursorId, setCursorId] = useState<string | null>(null);
@@ -102,6 +103,8 @@ export function App() {
     setView("ahora");
   }, []);
 
+  useEffect(() => { if (view !== "agentes") setAgentesQuery(undefined); }, [view]);
+
   const switchSpace = async (id: string) => {
     if (!state || id === state.activeSpaceId) return;
     try { setState(await api.switchSpace(id)); setSelected(null); setCursorId(null); setError(false); } catch { setError(true); }
@@ -150,11 +153,11 @@ export function App() {
         <main className="flex min-w-0 flex-1 flex-col bg-background">
           {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
           {view === "monitores" && <Monitores state={state} onState={setState} refresh={refresh} onOpenInAhora={openInAhora} />}
-          {view === "agentes" && <Agentes state={state} />}
+          {view === "agentes" && <Agentes state={state} initialQuery={agentesQuery} />}
           {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>
       </div>
-      <CommandPalette open={palette} setOpen={setPalette} state={state} ctl={ctl} setView={setView} onSwitchSpace={switchSpace} />
+      <CommandPalette open={palette} setOpen={setPalette} state={state} ctl={ctl} setView={setView} onSwitchSpace={switchSpace} openAgentesSearch={(q) => { setAgentesQuery((p) => ({ q, n: (p?.n ?? 0) + 1 })); setView("agentes"); }} />
     </div>
   );
 }

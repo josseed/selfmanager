@@ -10,7 +10,7 @@ import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
-  LiveAccountReq,
+  LiveAccountReq, SessionSearchRes, SessionAiSearchReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
@@ -94,7 +94,18 @@ export const api = {
 import type { AgentMap, AnalysisSettingsReq, DismissReq, TopicUpdateReq, TopicMergeReq, SessionTopicReq, AreaUpdateReq, TopicAreaReq } from "@selfmanager/core/src/contract";
 export type { AgentMap, AnalysisView, SessionAnalysisView, AnalysisSettingsReq, TopicView, SessionCard, MapProgress, TopicUpdateReq, TopicMergeReq, SessionTopicReq, AreaView, AreaUpdateReq, TopicAreaReq } from "@selfmanager/core/src/contract";
 
+export type { SessionHit, SessionSearchRes } from "@selfmanager/core/src/contract";
+
 export const mapApi = {
+  // Wave 10
+  searchSessions: (q: string, status?: AgentSession["status"], limit?: number) => {
+    const p = new URLSearchParams({ q });
+    if (status) p.set("status", status);
+    if (limit) p.set("limit", String(limit));
+    return call<SessionSearchRes>(`/agents/search?${p}`);
+  },
+  searchSessionsAI: (q: string, status?: AgentSession["status"]) =>
+    post<SessionSearchRes>("/agents/search/ai", { q, status } satisfies SessionAiSearchReq),
   agentMap: () => call<AgentMap>("/agents/map"),
   reorderMap: () => post<AgentMap>("/agents/map/reorder", {}),
   updateTopic: (id: string, body: TopicUpdateReq) => post<AgentMap>(`/topics/${enc(id)}`, body),
