@@ -344,6 +344,12 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
   const [model, setModel] = useState<ModelChoice>({ provider: "claudeAgent", model: "claude-sonnet-5-5" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    if (!saved) return;
+    const t = setTimeout(() => setSaved(false), 2500);
+    return () => clearTimeout(t);
+  }, [saved]);
 
   const apply = (a: AgentMap["analysis"]) => {
     setView(a);
@@ -359,7 +365,8 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
   const save = async (body: Parameters<typeof mapApi.analysisSettings>[0]) => {
     setBusy(true);
     setError(null);
-    try { apply((await mapApi.analysisSettings(body)).analysis); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    setSaved(false);
+    try { apply((await mapApi.analysisSettings(body)).analysis); setSaved(true); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
   };
 
   const dirty = !!view && (path.trim() !== (view.contextPath ?? view.suggestedContextPath ?? "") || !sameModel(model, view.model));
@@ -427,8 +434,13 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
               </div>
             </Row>
             <div className="flex items-center gap-3 px-3 py-2">
-              <Button size="xs" disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>Guardar<Kbd className="ml-1">⌘↵</Kbd></Button>
-              {view.projectName && <span className="text-xs text-muted-foreground">Proyecto de T3: <span className="font-mono">{view.projectName}</span></span>}
+              <Button size="xs" variant={dirty ? "default" : "outline"} disabled={busy || !dirty} onClick={() => void save({ contextPath: path.trim() || null, model })}>
+                {busy ? "Guardando…" : "Guardar"}{dirty && !busy && <Kbd className="ml-1">⌘↵</Kbd>}
+              </Button>
+              <span role="status" className="text-xs">
+                {saved ? <span className="text-success">Guardado ✓</span> : dirty ? <span className="text-urgent">Cambios sin guardar</span> : <span className="text-muted-foreground">Sin cambios</span>}
+              </span>
+              {view.projectName && <span className="ml-auto text-xs text-muted-foreground">Proyecto de T3: <span className="font-mono">{view.projectName}</span></span>}
             </div>
             {(error || view.error) && <p role="alert" className="px-3 py-2 text-xs text-urgent">{error ?? view.error}</p>}
           </>
