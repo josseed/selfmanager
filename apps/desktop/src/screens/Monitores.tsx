@@ -1,164 +1,231 @@
-import { useState } from "react";
-import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion, Pencil, Plus, TriangleAlert, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Check, ChevronDown, ExternalLink, LoaderCircle, MessageCircleQuestion, Settings2, TriangleAlert } from "lucide-react";
 import { Conversation } from "@/components/Conversation";
 import { SendToT3 } from "@/components/SendToT3";
 import { openExternal } from "@/lib/open";
-import { api, type AppState, type Item } from "../api";
+import { api, type AppState, type Item, type MonitorFailure, type MonitorView } from "../api";
 import { MonitorEditor } from "@/components/MonitorEditor";
-import { ago, kindMark } from "../util";
+import { ago } from "../util";
 import { cn } from "@/lib/utils";
 import { ReasonDialog } from "@/components/ReasonDialog";
 import { Button } from "@/components/ui/button";
-import { Textarea } from "@/components/ui/textarea";
-import { PageHeader } from "@/components/PageHeader";
-import { Mark, Tag } from "@/components/Tag";
+import { Kbd } from "@/components/ui/kbd";
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Tag } from "@/components/Tag";
 import { T3Block } from "@/components/T3Block";
+import {
+  STAGE_WORDS, discardedItems, flatOrder, fuenteOptions, groupItems, healthTotals, ignoreShortcut, moveSelection,
+  scopeItems, selectionAfterDone, teTocaCount, type InboxItem,
+} from "@/lib/monitorInbox";
 
-type Group = "te_toca" | "esperas" | "doubt" | "info" | "resuelto";
+export { groupOf } from "@/lib/monitorInbox";
 
-const GROUPS: { key: Group; label: string; dot: string }[] = [
-  { key: "te_toca", label: "Te toca", dot: "bg-urgent" },
-  { key: "esperas", label: "Esperando a otros", dot: "bg-info" },
-  { key: "doubt", label: "Dudoso: revisa tú", dot: "bg-info" },
-  { key: "info", label: "Solo información", dot: "bg-muted-foreground/60" },
-  { key: "resuelto", label: "Ya lo resolvió otro", dot: "bg-success" },
-];
+const ALL = "all";
+const TAB_KEY = "sm.monitores.tab";
+const FUENTE_KEY = "sm.monitores.fuente";
 
-/** A conversation is grouped by what the AI decided; items from before conversations use the old verdict. */
-export function groupOf(m: Item): Group | null {
-  const c = m.conversation;
-  if (c) {
-    if (c.autoClosed) return c.status === "resuelto" ? "resuelto" : "info";
-    return c.status;
-  }
-  switch (m.verdict) {
-    case "work": return "te_toca";
-    case "doubt": return "doubt";
-    case "info": return "info";
-    case "resolved": return "resuelto";
-    default: return null;
-  }
+function load(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function save(key: string, v: string | null) {
+  try { if (v === null) localStorage.removeItem(key); else localStorage.setItem(key, v); } catch { /* storage unavailable */ }
 }
 
+const SOURCE_LABEL: Record<string, string> = { slack: "Abrir en Slack" };
+
 export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: AppState; onState: (s: AppState) => void; refresh: () => void; onOpenInAhora: (id: string) => void }) {
+  const [tabRaw, setTabRaw] = useState<string>(() => load(TAB_KEY) ?? ALL);
+  const [fuenteRaw, setFuenteRaw] = useState<string | null>(() => load(FUENTE_KEY));
   const [selId, setSelId] = useState<string | null>(null);
   const [editing, setEditing] = useState<"new" | "edit" | null>(null);
-  const [confirmDel, setConfirmDel] = useState(false);
+  const [panel, setPanel] = useState<"failures" | "discarded" | null>(null);
+  const [t3Open, setT3Open] = useState(false);
+  const [notMineOpen, setNotMineOpen] = useState(false);
+  const [fuenteMenu, setFuenteMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const sel = state.monitors.find((m) => m.id === selId) ?? state.monitors[0];
+
+  const monitors = state.monitors;
+  const tab = tabRaw !== ALL && monitors.some((m) => m.id === tabRaw) ? tabRaw : ALL;
+  const mon = tab === ALL ? undefined : monitors.find((m) => m.id === tab);
+  const fuentes = fuenteOptions(mon);
+  const fuente = fuentes.some((f) => f.placeId === fuenteRaw) ? fuenteRaw : null;
+  const monitorId = mon?.id ?? null;
+
+  const chooseTab = (t: string) => { setTabRaw(t); save(TAB_KEY, t); setFuenteRaw(null); save(FUENTE_KEY, null); setSelId(null); setFuenteMenu(false); };
+  const chooseFuente = (f: string | null) => { setFuenteRaw(f); save(FUENTE_KEY, f); setFuenteMenu(false); setSelId(null); };
+
+  const scope = useMemo(() => scopeItems(monitors, monitorId, fuente), [monitors, monitorId, fuente]);
+  const groups = useMemo(() => groupItems(scope), [scope]);
+  const order = useMemo(() => flatOrder(scope), [scope]);
+  const ids = useMemo(() => order.map((x) => x.item.id), [order]);
+  const effId = selId && ids.includes(selId) ? selId : (ids[0] ?? null);
+  const current = order.find((x) => x.item.id === effId) ?? null;
+  const showMonitor = tab === ALL;
+
+  const scoped = monitorId ? monitors.filter((m) => m.id === monitorId) : monitors;
+  const failures = scoped.flatMap((m) => m.failures ?? []);
+  const health = healthTotals(scoped);
+  const discardedToday = discardedItems(scope, false).length;
+
+  // First time an item is opened in the detail: mark it seen (fire and forget).
+  const seenId = current && !current.item.seenAt ? current.item.id : null;
+  useEffect(() => {
+    if (!seenId) return;
+    void api.markSeen(seenId).then(() => refresh(), () => undefined);
+  }, [seenId, refresh]);
+
+  const done = useCallback(async (id: string) => {
+    setError(null);
+    const next = selectionAfterDone(ids, id);
+    try {
+      await api.itemAction(id, { action: "done" });
+      setSelId(next);
+      refresh();
+    } catch { setError("No se pudo marcar como listo."); }
+  }, [ids, refresh]);
+
+  const canReply = !!current && state.queue.some((q) => q.item.id === current.item.id);
+  const canSendT3 = !!current && !current.item.agentRun;
+  const canDismiss = !!current && !!current.item.conversation && current.item.state !== "done";
+  const dialogOpen = t3Open || notMineOpen || editing !== null || panel !== null;
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (ignoreShortcut(e, dialogOpen || !!document.querySelector('[role="dialog"]'))) return;
+      const k = e.key.toLowerCase();
+      if (k === "arrowdown" || k === "j") { e.preventDefault(); setSelId(moveSelection(ids, effId, 1)); }
+      else if (k === "arrowup" || k === "k") { e.preventDefault(); setSelId(moveSelection(ids, effId, -1)); }
+      else if (!current) return;
+      else if (k === "t" && canSendT3) { e.preventDefault(); setT3Open(true); }
+      else if (k === "r" && canReply) { e.preventDefault(); onOpenInAhora(current.item.id); }
+      else if (k === "e") { e.preventDefault(); void done(current.item.id); }
+      else if (k === "n" && canDismiss) { e.preventDefault(); setNotMineOpen(true); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dialogOpen, ids, effId, current, canSendT3, canReply, canDismiss, done, onOpenInAhora]);
 
   return (
     <>
-      <PageHeader title="Monitores" meta={state.monitors.length > 0 ? state.monitors.length : undefined}>
-        <Button size="sm" onClick={() => setEditing("new")}><Plus />Nuevo monitor</Button>
-      </PageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex max-w-[1040px] flex-col gap-5 px-6 py-5">
-          <p className="max-w-[640px] text-muted-foreground">
-            Cada monitor vigila un tema en una o varias fuentes. La IA lee cada mensaje nuevo y te dice si genera trabajo para ti. No responde nada.
-          </p>
+      <header className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1.5 border-b px-4 py-2.5">
+        <h1 className="text-sm font-semibold">Monitores</h1>
+        <nav className="ml-2 flex flex-wrap items-center gap-1" aria-label="Monitores">
+          <TabButton on={tab === ALL} onClick={() => chooseTab(ALL)}>Todos los monitores</TabButton>
+          {monitors.map((m) => {
+            const n = teTocaCount(m);
+            return (
+              <TabButton key={m.id} on={tab === m.id} onClick={() => chooseTab(m.id)}>
+                {m.name}
+                {n > 0 && <span className="ml-1.5 text-urgent tabular-nums">{n}</span>}
+                {(m.failures?.length ?? 0) > 0 && <span className="ml-1 text-urgent" title="Con fallos" aria-label="Con fallos">⚠</span>}
+              </TabButton>
+            );
+          })}
+          <TabButton on={false} onClick={() => setEditing("new")}>+ Nuevo</TabButton>
+        </nav>
+        {fuentes.length > 0 && (
+          <div className="relative">
+            <button type="button" onClick={() => setFuenteMenu((v) => !v)} aria-haspopup="listbox" aria-expanded={fuenteMenu}
+              className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs text-muted-foreground hover:bg-accent">
+              Fuente: {fuentes.find((f) => f.placeId === fuente)?.name ?? "todas"}<ChevronDown className="size-3" />
+            </button>
+            {fuenteMenu && (
+              <div role="listbox" className="absolute top-8 left-0 z-20 min-w-44 rounded-md border bg-popover p-1 text-xs shadow-md">
+                {[{ placeId: null as string | null, name: "Todas" }, ...fuentes].map((f) => (
+                  <button key={f.placeId ?? "all"} role="option" aria-selected={f.placeId === fuente} onClick={() => chooseFuente(f.placeId)}
+                    className={cn("flex w-full items-center rounded px-2 py-1.5 text-left hover:bg-accent", f.placeId === fuente && "font-medium")}>
+                    {f.name}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {mon && (
+          <Button variant="outline" size="xs" className="ml-auto" onClick={() => setEditing("edit")}><Settings2 />Fuentes y regla</Button>
+        )}
+      </header>
 
-          {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
-          {state.monitors.length === 0 && <p className="text-muted-foreground">Todavía no hay monitores en este espacio.</p>}
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(240px,1fr))] gap-3">
-            {state.monitors.map((m) => {
-              const kinds = [...new Set(m.sources.map((s) => s.accountKind))];
-              const on = sel?.id === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => { setSelId(m.id); setConfirmDel(false); }}
-                  aria-pressed={on}
-                  className={cn(
-                    "flex flex-col gap-2.5 rounded-lg border bg-card p-3 text-left transition-colors hover:bg-accent",
-                    on && "border-primary/70 bg-accent/60",
-                  )}
-                >
-                  <span className="font-medium">{m.name}</span>
-                  <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                    {kinds.map((k) => <Mark key={k}>{kindMark(k)}</Mark>)}
-                    <span className="ml-0.5">{m.sources.length} {m.sources.length === 1 ? "fuente" : "fuentes"}</span>
-                  </span>
-                  <span className="flex flex-wrap gap-1.5">
-                    <Tag tone="urgent">{m.counts.work} te toca{m.counts.work === 1 ? "" : "n"}</Tag>
-                    {m.counts.waiting > 0 && <Tag tone="info">{m.counts.waiting} esperando</Tag>}
-                    {m.counts.doubt > 0 && <Tag tone="info">{m.counts.doubt} dudosos</Tag>}
-                  </span>
-                </button>
-              );
-            })}
+      <HealthStrip health={health} failures={failures.length} onSee={() => setPanel("failures")} onRetry={() => setPanel("failures")} />
+      {error && <p role="alert" className="shrink-0 border-b px-4 py-1.5 text-xs text-urgent">{error}</p>}
+
+      {monitors.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-8 text-center text-muted-foreground">
+          <p>Todavía no hay monitores en este espacio.</p>
+          <Button size="sm" onClick={() => setEditing("new")}>Crear un monitor</Button>
+        </div>
+      ) : (
+        <div className="grid min-h-0 flex-1 grid-rows-[minmax(0,2fr)_minmax(0,3fr)] min-[760px]:grid-cols-[300px_minmax(0,1fr)] min-[760px]:grid-rows-1">
+          <div className="flex min-h-0 flex-col border-b min-[760px]:border-r min-[760px]:border-b-0">
+            <div className="min-h-0 flex-1 overflow-y-auto py-1">
+              {order.length === 0 && <p className="px-4 py-6 text-center text-muted-foreground">Nada pendiente.</p>}
+              {groups.map((g) => g.items.length > 0 && (
+                <section key={g.key}>
+                  <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-1 text-[11px] text-muted-foreground">
+                    <span className={cn("size-1.5 rounded-full", g.key === "te_toca" ? "bg-urgent" : "bg-info")} />
+                    {g.label} · <span className="tabular-nums">{g.items.length}</span>
+                  </div>
+                  {g.items.map((x) => (
+                    <Row key={x.item.id} x={x} on={x.item.id === effId} showMonitor={showMonitor} muted={g.key === "esperas"} onClick={() => setSelId(x.item.id)} />
+                  ))}
+                </section>
+              ))}
+            </div>
+            <div className="shrink-0 border-t px-3 py-2 text-[11.5px] text-muted-foreground">
+              <span className="font-medium text-foreground">{discardedToday} descartados hoy</span> por la IA ·{" "}
+              <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setPanel("discarded")}>revisar</button>
+            </div>
           </div>
 
-          {sel && (
-            <>
-              <section>
-                <div className="mb-2 flex items-baseline gap-2">
-                  <h2 className="text-[13px] font-medium">Fuentes de «{sel.name}»</h2>
-                  <span className="text-xs text-muted-foreground">Canales, bandejas o etiquetas de cualquier cuenta conectada</span>
-                  <span className="ml-auto flex items-center gap-1">
-                    {confirmDel ? (
-                      <>
-                        <span className="text-xs text-muted-foreground">¿Eliminar este monitor?</span>
-                        <Button variant="outline" size="xs" onClick={async () => {
-                          setConfirmDel(false);
-                          try { onState(await api.removeMonitor(sel.id)); setSelId(null); } catch { setError("No se pudo eliminar el monitor."); }
-                        }}>Sí, eliminar</Button>
-                        <Button variant="ghost" size="xs" onClick={() => setConfirmDel(false)}>No</Button>
-                      </>
-                    ) : (
-                      <>
-                        <Button variant="ghost" size="xs" onClick={() => setEditing("edit")}><Pencil />Editar</Button>
-                        <Button variant="ghost" size="xs" onClick={() => setConfirmDel(true)}><Trash2 />Eliminar</Button>
-                      </>
-                    )}
-                  </span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  {sel.sources.map((s) => (
-                    <span key={s.placeId} className="inline-flex h-7 items-center gap-1.5 rounded-md border bg-card pr-2.5 pl-1.5">
-                      <Mark>{kindMark(s.accountKind)}</Mark>
-                      <span className="font-medium">{s.name}</span>
-                      <span className="text-xs text-muted-foreground">{s.accountName}</span>
-                    </span>
-                  ))}
-                  <Button variant="ghost" size="sm" onClick={() => setEditing("edit")} className="border border-dashed text-muted-foreground"><Plus />Agregar fuente</Button>
-                </div>
-              </section>
-
-              <div className="grid items-start gap-5 lg:grid-cols-[1fr_300px]">
-                <section className="flex min-w-0 flex-col gap-6">
-                  {sel.messages.length === 0 && <p className="text-muted-foreground">Sin mensajes por ahora.</p>}
-                  {GROUPS.map((v) => {
-                    const msgs = sel.messages.filter((m) => groupOf(m) === v.key);
-                    if (msgs.length === 0) return null;
-                    return (
-                      <div key={v.key}>
-                        <div className="mb-2 flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-                          <span className={cn("size-1.5 rounded-full", v.dot)} />
-                          {v.label}
-                          <span className="tabular-nums">{msgs.length}</span>
-                        </div>
-                        <div className="overflow-hidden rounded-lg border bg-card">
-                          {msgs.map((m) => <MonitorRow key={m.id} m={m} state={state} refresh={refresh} onOpenInAhora={onOpenInAhora} />)}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </section>
-                <aside className="flex flex-col gap-2 rounded-lg border bg-card p-3">
-                  <label htmlFor="rule" className="text-xs font-medium">Qué es trabajo para ti</label>
-                  <Textarea id="rule" readOnly value={sel.rule} rows={12} className="resize-none bg-background/60" />
-                  <Button variant="outline" size="xs" className="self-start" onClick={() => setEditing("edit")}>Editar regla</Button>
-                </aside>
+          <div className="min-h-0 min-w-0 overflow-y-auto">
+            {current ? (
+              <Detail
+                key={current.item.id}
+                x={current}
+                state={state}
+                refresh={refresh}
+                canReply={canReply}
+                canDismiss={canDismiss}
+                onT3={() => setT3Open(true)}
+                onReply={() => onOpenInAhora(current.item.id)}
+                onDone={() => void done(current.item.id)}
+                onNotMine={() => setNotMineOpen(true)}
+                showMonitor={showMonitor}
+              />
+            ) : (
+              <div className="flex h-full min-h-48 flex-col items-center justify-center gap-1 p-8 text-center">
+                <Check className="size-5 text-success" />
+                <p className="font-medium">Nada pendiente</p>
+                <p className="text-muted-foreground">Cuando algo te toque, aparece aquí.</p>
               </div>
-            </>
-          )}
+            )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {current && t3Open && <SendToT3 item={current.item} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
+      {current && canDismiss && (
+        <ReasonDialog
+          open={notMineOpen}
+          onOpenChange={setNotMineOpen}
+          title="No es para mí"
+          description="La IA lo usará como ejemplo para no repetirlo."
+          confirm="No es para mí"
+          placeholder="Por qué no es para ti (opcional)"
+          onConfirm={async (reason) => {
+            const next = selectionAfterDone(ids, current.item.id);
+            await api.notMine(current.item.id, reason);
+            setSelId(next);
+            refresh();
+          }}
+        />
+      )}
+      {panel === "failures" && <FailuresDialog monitors={scoped} failures={failures} onClose={() => setPanel(null)} onState={onState} />}
+      {panel === "discarded" && <DiscardedDialog scope={scope} showMonitor={showMonitor} onClose={() => setPanel(null)} refresh={refresh} />}
       {editing && (
         <MonitorEditor
-          key={editing === "edit" && sel ? sel.id : "new"}
-          monitor={editing === "edit" ? (sel ?? null) : null}
+          key={editing === "edit" && mon ? mon.id : "new"}
+          monitor={editing === "edit" ? (mon ?? null) : null}
           state={state}
           onClose={() => setEditing(null)}
           onState={onState}
@@ -168,9 +235,60 @@ export function Monitores({ state, onState, refresh, onOpenInAhora }: { state: A
   );
 }
 
-const SOURCE_LABEL: Record<string, string> = { slack: "Abrir en Slack" };
+function TabButton({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} aria-pressed={on}
+      className={cn("inline-flex h-7 items-center rounded-md px-2.5 text-xs text-muted-foreground hover:bg-accent/60", on && "bg-accent font-medium text-foreground")}>
+      {children}
+    </button>
+  );
+}
 
-/** One monitored conversation: click to see the thread and act on it. Nothing here sends a message. */
+function HealthStrip({ health, failures, onSee, onRetry }: { health: ReturnType<typeof healthTotals>; failures: number; onSee: () => void; onRetry: () => void }) {
+  return (
+    <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 border-b bg-foreground/[0.02] px-4 py-1.5 text-[11.5px] text-muted-foreground">
+      <span>
+        {health.checkedAt ? <>Revisado <b className="font-medium text-foreground">{ago(health.checkedAt)}</b></> : "Aún sin revisar"}
+        {" · "}hoy <b className="font-medium text-foreground tabular-nums">{health.readToday}</b> leídos
+        {" · "}<b className="font-medium text-foreground tabular-nums">{health.forYouToday}</b> para ti
+        {" · "}<b className="font-medium text-foreground tabular-nums">{health.discardedToday}</b> descartados
+      </span>
+      {failures > 0 && (
+        <span className="ml-auto inline-flex items-center gap-2 text-urgent">
+          <TriangleAlert className="size-3.5" />
+          <b className="font-medium">{failures} {failures === 1 ? "fallido" : "fallidos"}</b>
+          <button type="button" className="underline underline-offset-2" onClick={onSee}>ver</button>
+          <Button variant="outline" size="xs" className="h-5 px-2 text-[11px]" onClick={onRetry}>Reintentar</Button>
+        </span>
+      )}
+    </div>
+  );
+}
+
+function Row({ x, on, showMonitor, muted, onClick }: { x: InboxItem; on: boolean; showMonitor: boolean; muted: boolean; onClick: () => void }) {
+  const m = x.item;
+  const who = m.message?.author ?? m.conversation?.who ?? "";
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={on}
+      ref={(el) => { if (on) el?.scrollIntoView({ block: "nearest" }); }}
+      className={cn("flex w-full flex-col gap-0.5 border-l-2 border-transparent px-3 py-1.5 text-left hover:bg-accent/40", on && "border-primary bg-primary/10 hover:bg-primary/10")}
+    >
+      <span className={cn("flex items-center gap-1.5", muted ? "font-normal" : "font-medium")}>
+        <span className="min-w-0 truncate">{m.title}</span>
+        {!m.seenAt && <span className="shrink-0 rounded-full bg-urgent/20 px-1.5 text-[9.5px] font-medium text-urgent">nuevo</span>}
+      </span>
+      <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+        {m.fromBot && <span className="shrink-0 rounded-full border px-1.5 text-[9.5px]">bot</span>}
+        <span className="truncate">{[who, m.source, ago(m.waitingSince)].filter(Boolean).join(" · ")}</span>
+      </span>
+      {showMonitor && <span className="truncate text-[10.5px] text-muted-foreground/80">{x.monitorName}</span>}
+    </button>
+  );
+}
+
 function RunTag({ status }: { status: NonNullable<Item["agentRun"]>["status"] }) {
   switch (status) {
     case "working": return <Tag tone="info" dot={false}><LoaderCircle className="size-3 animate-spin" />T3 trabajando</Tag>;
@@ -180,52 +298,134 @@ function RunTag({ status }: { status: NonNullable<Item["agentRun"]>["status"] })
   }
 }
 
-function MonitorRow({ m, state, refresh, onOpenInAhora }: { m: Item; state: AppState; refresh: () => void; onOpenInAhora: (id: string) => void }) {
-  const [open, setOpen] = useState(false);
-  const [t3Open, setT3Open] = useState(false);
-  const [notMineOpen, setNotMineOpen] = useState(false);
+function Detail({ x, state, refresh, canReply, canDismiss, onT3, onReply, onDone, onNotMine, showMonitor }: {
+  x: InboxItem; state: AppState; refresh: () => void; canReply: boolean; canDismiss: boolean;
+  onT3: () => void; onReply: () => void; onDone: () => void; onNotMine: () => void; showMonitor: boolean;
+}) {
+  const m = x.item;
   const run = m.agentRun;
   const original = m.message?.url || m.url;
   const originalLabel = SOURCE_LABEL[m.source.toLowerCase().split(/[\s·:/]/)[0] ?? ""] ?? "Abrir original";
-  // Replying lives only in Ahora, which can show just the items in the pendientes queue.
-  const canReply = state.queue.some((q) => q.item.id === m.id);
-  const canDismiss = !!m.conversation && m.state !== "done";
+  const author = m.message?.author ?? m.conversation?.who;
+  const meta = [showMonitor ? x.monitorName : null, m.source, author ? (m.fromBot ? `${author} (bot)` : author) : null, ago(m.waitingSince)].filter(Boolean).join(" · ");
   return (
-    <article className={cn("flex flex-col border-b last:border-b-0", open && "bg-accent/25")}>
-      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex flex-col gap-2 px-4 py-3.5 text-left hover:bg-accent/40">
-        <div className="flex w-full items-center gap-2.5">
-          <ChevronRight className={cn("size-3.5 shrink-0 text-muted-foreground transition-transform", open && "rotate-90")} />
-          <span className="font-medium">{m.title}</span>
-          {run && <RunTag status={run.status} />}
-          <span className="ml-auto shrink-0 text-xs text-muted-foreground">{m.source} · {ago(m.waitingSince)}</span>
-        </div>
-        {m.conversation?.why && <div className="ml-[22px] border-l-2 pl-3 text-muted-foreground">{m.conversation.why}</div>}
-        {!open && m.excerpt && <div className="ml-[22px] line-clamp-2 whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
-      </button>
-      {open && (
-        <div className="flex flex-col gap-3.5 pr-4 pb-4 pl-[38px]">
-          {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
-          {m.message ? <Conversation itemId={m.id} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
-          <div className="flex flex-wrap items-center gap-2">
-            {!run && <Button size="xs" onClick={() => setT3Open(true)}>Enviar a T3</Button>}
-            {canReply && <Button variant="outline" size="xs" onClick={() => onOpenInAhora(m.id)}>Responder</Button>}
-            {original && <Button variant="ghost" size="xs" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
-            {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setNotMineOpen(true)}>No es para mí…</Button>}
-          </div>
-          {t3Open && <SendToT3 item={m} state={state} open={t3Open} onOpenChange={setT3Open} onSent={refresh} />}
-          {canDismiss && (
-            <ReasonDialog
-              open={notMineOpen}
-              onOpenChange={setNotMineOpen}
-              title="No es para mí"
-              description="La IA lo usará como ejemplo para no repetirlo."
-              confirm="No es para mí"
-              placeholder="Por qué no es para ti (opcional)"
-              onConfirm={async (reason) => { await api.notMine(m.id, reason); refresh(); }}
-            />
-          )}
-        </div>
-      )}
+    <article className="flex flex-col gap-3 px-4 py-3.5">
+      <span className="text-[11.5px] text-muted-foreground">{meta}</span>
+      <div className="flex items-start gap-2">
+        <h2 className="text-sm font-semibold">{m.title}</h2>
+        {run && <RunTag status={run.status} />}
+      </div>
+      {m.conversation?.why && <div className="border-l-2 border-urgent pl-2.5 text-foreground/80">{m.conversation.why}</div>}
+      {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {!run && <Button size="xs" onClick={onT3}>Enviar a T3<Kbd className="ml-1">T</Kbd></Button>}
+        {canReply && <Button variant="outline" size="xs" onClick={onReply}>Responder<Kbd className="ml-1">R</Kbd></Button>}
+        <Button variant="outline" size="xs" onClick={onDone}>Listo<Kbd className="ml-1">E</Kbd></Button>
+        {original && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
+        {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onNotMine}>No es para mí…<Kbd className="ml-1">N</Kbd></Button>}
+      </div>
+      {m.message ? <Conversation itemId={m.id} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+      <span className="text-[11.5px] text-muted-foreground">↑↓ para moverte · el siguiente se abre solo al marcar Listo</span>
     </article>
+  );
+}
+
+function FailuresDialog({ monitors, failures, onClose, onState }: { monitors: MonitorView[]; failures: MonitorFailure[]; onClose: () => void; onState: (s: AppState) => void }) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const run = async (key: string, calls: { monitorId: string; failureId?: string }[]) => {
+    setBusy(key);
+    setError(null);
+    try {
+      let last: AppState | null = null;
+      for (const c of calls) last = await api.retryFailures(c.monitorId, c.failureId);
+      if (last) onState(last);
+    } catch { setError("No se pudo reintentar. Prueba de nuevo en un momento."); } finally { setBusy(null); }
+  };
+  const nameOf = (id: string) => monitors.find((m) => m.id === id)?.name;
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
+        <DialogHeader>
+          <DialogTitle>No se pudieron leer</DialogTitle>
+          <DialogDescription>{failures.length} · no se reintentan solos hasta que lo pidas</DialogDescription>
+        </DialogHeader>
+        {failures.length === 0 ? (
+          <p className="text-muted-foreground">Nada fallido.</p>
+        ) : (
+          <>
+            <div className="flex justify-end">
+              <Button variant="outline" size="xs" disabled={busy !== null}
+                onClick={() => void run("all", monitors.filter((m) => (m.failures?.length ?? 0) > 0).map((m) => ({ monitorId: m.id })))}>
+                {busy === "all" && <LoaderCircle className="animate-spin" />}Reintentar todos
+              </Button>
+            </div>
+            <ul className="flex flex-col divide-y rounded-md border">
+              {failures.map((f) => (
+                <li key={f.id} className="flex items-start gap-2.5 px-3 py-2">
+                  <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-urgent/20 text-[11px] font-semibold text-urgent">!</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-medium">{f.label}</div>
+                    <div className="text-[11.5px] text-muted-foreground">
+                      Falló {STAGE_WORDS[f.stage] ?? f.stage}: {f.error} ({f.attempts} {f.attempts === 1 ? "intento" : "intentos"}, último {ago(f.lastAt)})
+                      {monitors.length > 1 && nameOf(f.monitorId) && <> · {nameOf(f.monitorId)}</>}
+                    </div>
+                    {f.url && <button type="button" className="mt-0.5 inline-flex items-center gap-1 text-[11.5px] text-muted-foreground underline underline-offset-2 hover:text-foreground" onClick={() => void openExternal(f.url!)}>Abrir<ExternalLink className="size-3" /></button>}
+                  </div>
+                  <Button variant="outline" size="xs" disabled={busy !== null} onClick={() => void run(f.id, [{ monitorId: f.monitorId, failureId: f.id }])}>
+                    {busy === f.id && <LoaderCircle className="animate-spin" />}Reintentar
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+        {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function DiscardedDialog({ scope, showMonitor, onClose, refresh }: { scope: InboxItem[]; showMonitor: boolean; onClose: () => void; refresh: () => void }) {
+  const [all, setAll] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const items = discardedItems(scope, all);
+  const undo = async (id: string) => {
+    setBusy(id);
+    setError(null);
+    try { await api.undoAuto(id); refresh(); } catch { setError("No se pudo deshacer."); } finally { setBusy(null); }
+  };
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-[640px]">
+        <DialogHeader>
+          <DialogTitle>{all ? "Descartados" : "Descartados hoy"}</DialogTitle>
+          <DialogDescription>{items.length} · la IA no los vio como trabajo tuyo</DialogDescription>
+        </DialogHeader>
+        <div className="flex justify-end">
+          <Button variant="ghost" size="xs" onClick={() => setAll((v) => !v)}>{all ? "Solo hoy" : "Ver anteriores"}</Button>
+        </div>
+        {items.length === 0 ? (
+          <p className="text-muted-foreground">Nada descartado {all ? "todavía" : "hoy"}.</p>
+        ) : (
+          <ul className="flex flex-col divide-y rounded-md border">
+            {items.map((x) => (
+              <li key={x.item.id} className="flex items-start gap-2.5 px-3 py-2">
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{x.item.title}</div>
+                  <div className="text-[11.5px] text-muted-foreground">{x.item.conversation?.autoClosed?.reason}</div>
+                  {showMonitor && <div className="text-[10.5px] text-muted-foreground/80">{x.monitorName}</div>}
+                </div>
+                <Button variant="outline" size="xs" disabled={busy !== null} onClick={() => void undo(x.item.id)}>
+                  {busy === x.item.id && <LoaderCircle className="animate-spin" />}Sí era para mí
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+      </DialogContent>
+    </Dialog>
   );
 }

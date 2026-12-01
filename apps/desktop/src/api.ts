@@ -9,14 +9,14 @@ import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
+  MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
   LiveAccountReq, SessionSearchRes, SessionAiSearchReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
   Item, Correction, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
-  MonitorReq, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
+  MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
 };
 
 type Endpoint = { url: string; token: string };
@@ -86,6 +86,11 @@ export const api = {
   // Wave 8
   notMine: (id: string, reason?: string) => post<Item>(`/items/${enc(id)}`, { action: "notMine", reason } satisfies ItemActionReq),
   undoAuto: (id: string, reason?: string) => post<Item>(`/items/${enc(id)}`, { action: "undoAuto", reason } satisfies ItemActionReq),
+  // Wave 11
+  /** Marks the item as seen (drops its "nuevo" tag). Idempotent. */
+  markSeen: (id: string) => post<Item>(`/items/${enc(id)}`, { action: "seen" } satisfies ItemActionReq),
+  /** Retries one failure of the monitor, or all of them when failureId is omitted. */
+  retryFailures: (monitorId: string, failureId?: string) => post<AppState>(`/monitors/${enc(monitorId)}/retry`, { failureId } satisfies RetryFailuresReq),
   saveProfile: (profile: string) => post<AppState>("/triage/profile", { profile }),
   removeCorrection: (id: string) => post<AppState>(`/corrections/${enc(id)}/remove`, {}),
 };
