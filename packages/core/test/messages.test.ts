@@ -83,6 +83,9 @@ class FakeConnector implements MessageConnector {
 }
 
 class FakeAI implements AI {
+  async findSessions(): Promise<never[]> {
+    return [];
+  }
   /** Wave 8: one verdict per conversation, by the same keyword rules the per-message classifier used. */
   async analyze(_p: string, _c: unknown, inputs: ConversationInput[]): Promise<ConversationVerdict[]> {
     this.calls.analyze++;

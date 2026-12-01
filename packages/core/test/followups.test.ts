@@ -99,6 +99,9 @@ class Conn implements MessageConnector {
 
 /** Scripted by convention: your last message with "?" leaves you waiting; an answer to a wait is for you again. */
 class FakeAI implements AI {
+  async findSessions(): Promise<never[]> {
+    return [];
+  }
   ok = true;
   fail = false;
   seen: string[] = [];

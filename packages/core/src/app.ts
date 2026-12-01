@@ -2,17 +2,18 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AnalysisEngine, AnalysisError, analysisProjectIds } from "./agents/analysis";
+import { SEARCH_DEFAULT_LIMIT, SessionSearch } from "./agents/search";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
 import type { AI, AiHost } from "./ai/types";
 import { ConnectorRegistry } from "./connectors/registry";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
-import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq } from "./contract";
+import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq, SessionAiSearchReq } from "./contract";
 import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
-import type { Account, Item, Message, Monitor, Place } from "./model";
+import type { Account, AgentSession, Item, Message, Monitor, Place } from "./model";
 import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
 import { addBusinessHours } from "./business-hours";
@@ -152,6 +153,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       cluster: wrap(inner.cluster.bind(inner)),
       areas: wrap(inner.areas.bind(inner)),
       analyze: wrap(inner.analyze.bind(inner)),
+      findSessions: wrap(inner.findSessions.bind(inner)),
     };
   }
 
@@ -174,7 +176,11 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const conversations = engine.conversations;
   const analysis = new AnalysisEngine({ store, adapter, dataDir });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
-  const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), () => analysis.step());
+  const search = new SessionSearch({ store, adapter, topics, activeSpace: () => activeSpaceId(), autoContinue: true });
+  const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), async () => {
+    await analysis.step();
+    await search.step();
+  });
   const sending = new Set<string>(); // items with a reply in flight
 
   // Slack in real time (Socket Mode). The xapp token lives in the Keychain as `account:<id>:app`.
@@ -421,6 +427,13 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       return json({ messages, focusId: message.id } satisfies ThreadRes);
     }
     if (req.method === "GET" && pathname === "/agents/map") return json(topics.map(activeSpaceId()));
+    if (req.method === "GET" && pathname === "/agents/search") {
+      const status = url.searchParams.get("status");
+      if (status && !["working", "waiting", "done", "failed"].includes(status)) throw bad("invalid status");
+      const limit = Number(url.searchParams.get("limit") ?? SEARCH_DEFAULT_LIMIT);
+      const space = activeSpaceId();
+      return json(space ? search.search(space, url.searchParams.get("q") ?? "", (status as AgentSession["status"] | null) ?? undefined, limit) : { hits: [], index: { indexed: 0, total: 0, running: false } });
+    }
     if (!post) throw notFound();
 
     const readBody = async (): Promise<Body> => {
@@ -504,6 +517,18 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (pathname === "/agents/refresh") {
       await sync.tick();
       return json(await state());
+    }
+
+    if (pathname === "/agents/search/ai") {
+      const b = (await readBody()) as unknown as Partial<SessionAiSearchReq>;
+      const q = str(b as Body, "q", 500)!;
+      if (!q.trim()) throw bad("invalid q");
+      const status = b.status;
+      if (status !== undefined && !["working", "waiting", "done", "failed"].includes(status)) throw bad("invalid status");
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const model = await needAI(space);
+      return json(await agentCall(() => search.aiSearch(space, model, { q, status })));
     }
 
     if (pathname === "/agents/map/reorder") {
@@ -951,5 +976,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics, analysis, live, startLive, conversations };
+  return { fetch, state, sync, registry, topics, search, analysis, live, startLive, conversations };
 }

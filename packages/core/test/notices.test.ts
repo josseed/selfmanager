@@ -40,6 +40,7 @@ const ai: AI = {
   digest: async () => [],
   cluster: async () => ({ topics: [] }),
   areas: async () => ({ areas: [] }),
+  findSessions: async () => [],
   analyze: async (_p, _c, inputs) => inputs.map((c) => {
     const m = c.messages[c.messages.length - 1];
     const status = m.text.includes("fyi") ? "info" : m.text.includes("resuelto") ? "resuelto" : c.monitor || m.text.includes("?") ? "te_toca" : "info";

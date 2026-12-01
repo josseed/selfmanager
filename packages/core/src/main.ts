@@ -49,6 +49,7 @@ const stop = () => {
   app.sync.stop();
   app.live.stopAll();
   app.topics.stop();
+  app.search.stop();
   server.stop(true);
 };
 process.on("SIGTERM", () => {

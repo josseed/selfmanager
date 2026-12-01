@@ -226,12 +226,12 @@ export class TopicEngine {
 
   // ---- the run -------------------------------------------------------------------------------
 
-  private projectsOf(spaceId: string): AgentProject[] {
+  projectsOf(spaceId: string): AgentProject[] {
     const hidden = analysisProjectIds(this.store); // the "<espacio>-analisis" project is not a topic source
     return this.store.list("agentProject").filter((p) => p.spaceId === spaceId && !hidden.has(p.id));
   }
 
-  private sessionsOf(projects: AgentProject[]): AgentSession[] {
+  sessionsOf(projects: AgentProject[]): AgentSession[] {
     const ids = new Set(projects.map((p) => p.id));
     return this.store.list("agentSession").filter((s) => ids.has(s.projectId));
   }
@@ -500,16 +500,15 @@ export class TopicEngine {
 
   // ---- the map and the user's edits ----------------------------------------------------------
 
-  map(spaceId: string): AgentMap {
+  /** Builds the SessionCard of a session of this space (shared by the map and the session search). */
+  cardBuilder(spaceId: string): (s: AgentSession) => SessionCard {
     const { store } = this;
-    const projects = this.projectsOf(spaceId);
-    const names = new Map(projects.map((p) => [p.id, p.name]));
+    const names = new Map(this.projectsOf(spaceId).map((p) => [p.id, p.name]));
     const sts = new Map(store.list("sessionTopic", spaceId).map((s) => [s.id, s]));
     const digests = new Map<string, SessionDigest>(store.list("sessionDigest", spaceId).map((d) => [d.id, d]));
-    const topics = store.list("topic", spaceId).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
     const analyses = new Map<string, SessionAnalysis>(store.list("sessionAnalysis", spaceId).map((a) => [a.id, a]));
     const runs = new Map<string, AnalysisRun>(store.list("analysisRun", spaceId).map((r) => [r.id, r]));
-    const card = (s: AgentSession): SessionCard => {
+    return (s) => {
       const a = analyses.get(s.id);
       return {
         id: s.id, title: s.title, status: s.status, summary: digests.get(s.id)?.summary || s.lastMessage, projectId: s.projectId,
@@ -519,6 +518,15 @@ export class TopicEngine {
           : null,
       };
     };
+  }
+
+  map(spaceId: string): AgentMap {
+    const { store } = this;
+    const projects = this.projectsOf(spaceId);
+    const sts = new Map(store.list("sessionTopic", spaceId).map((s) => [s.id, s]));
+    const topics = store.list("topic", spaceId).sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+    const runs = new Map<string, AnalysisRun>(store.list("analysisRun", spaceId).map((r) => [r.id, r]));
+    const card = this.cardBuilder(spaceId);
     const sessions = this.sessionsOf(projects).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     const by = new Map<string, SessionCard[]>();
     const unsorted: SessionCard[] = [];

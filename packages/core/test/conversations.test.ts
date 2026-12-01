@@ -69,6 +69,9 @@ class Conn implements MessageConnector {
 type Script = (c: ConversationInput) => Partial<ConversationVerdict> | null;
 
 class FakeAI implements AI {
+  async findSessions(): Promise<never[]> {
+    return [];
+  }
   ok = true;
   fail: string | null = null;
   batches: ConversationInput[][] = [];
