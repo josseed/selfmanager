@@ -97,7 +97,8 @@ export function parseThreadUsage(text: string): ThreadUsage | null {
   const cost = last(text, key("total_cost_usd", "([0-9.eE+-]+)"));
   if (!cost || cost.index === undefined) return null;
   const before = text.slice(Math.max(0, cost.index - 800), cost.index);
-  const after = text.slice(cost.index, cost.index + 4000);
+  // The result event can carry a long modelUsage/iterations block: duration_ms may come ~7 KB after the cost.
+  const after = text.slice(cost.index, cost.index + 16000);
   // Top-level usage comes before its nested "iterations", so the first match after the cost is the total.
   const first = (re: RegExp) => after.match(new RegExp(re.source));
   const model = /\\?"modelUsage\\?":\s*\{\s*\\?"([^"\\]+)\\?"/.exec(after);
@@ -110,6 +111,7 @@ export function parseThreadUsage(text: string): ThreadUsage | null {
     cacheReadTokens: num(first(key("cache_read_input_tokens", "(\\d+)"))),
     cacheWriteTokens: num(first(key("cache_creation_input_tokens", "(\\d+)"))),
     model: model ? model[1] : null,
+    provider: /provider-instance:([A-Za-z0-9._-]+):thread:/.exec(text)?.[1] ?? null,
   };
 }
 

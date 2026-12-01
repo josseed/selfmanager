@@ -567,7 +567,7 @@ export class AnalysisEngine {
     }
     const run: AnalysisRun = {
       id: crypto.randomUUID(), spaceId, topicId, threadId: started.id, url: started.url, status: "working",
-      sessionIds: sessions.map((x) => x.id), startedAt: this.iso(), finishedAt: null, error: null, topicSummary: null,
+      sessionIds: sessions.map((x) => x.id), startedAt: this.iso(), finishedAt: null, error: null, topicSummary: null, model: { ...s.model },
     };
     this.store.setSetting(snapKey(run.id), JSON.stringify(Object.fromEntries(sessions.map((x) => [x.id, x.updatedAt]))));
     this.store.put("analysisRun", run);
@@ -735,7 +735,7 @@ export class AnalysisEngine {
   private async track(runId: string): Promise<void> {
     const run = this.store.get("analysisRun", runId);
     if (!run || run.status === "working" || !run.threadId) return;
-    const m = loadSettings(this.store, run.spaceId).model;
+    const m = run.model ?? loadSettings(this.store, run.spaceId).model; // older runs did not keep their model
     await recordThread(this.store, this.adapter, {
       id: `analysis:${run.id}`, spaceId: run.spaceId, at: run.finishedAt ?? this.iso(), operation: "analysis", provider: m.provider, effort: m.effort ?? null,
       threadId: run.threadId, url: run.url || null, ok: run.status === "done", error: run.status === "done" ? null : run.error,

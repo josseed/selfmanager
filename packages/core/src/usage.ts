@@ -188,10 +188,12 @@ export async function recordThread(store: Store, adapter: ThreadAdapter, r: Thre
   try {
     if (store.get("usageEvent", r.id)) return;
     const usage = r.noUsage ? null : await Promise.resolve(adapter.usage?.(r.threadId)).catch(() => null);
+    // The log knows the account the thread really ran with; the caller's guess is the fallback.
+    const provider = usage?.provider || r.provider;
     const models = await Promise.resolve(adapter.listModels?.()).catch(() => undefined);
-    const account = models?.find((m) => m.id === r.provider)?.name ?? null;
+    const account = models?.find((m) => m.id === provider)?.name ?? null;
     const { noUsage: _n, ...base } = r;
-    recordUsage(store, t3Event({ ...base, account }, usage ?? null), now);
+    recordUsage(store, t3Event({ ...base, provider, account }, usage ?? null), now);
   } catch {
     /* best effort */
   }
@@ -208,7 +210,7 @@ export async function backfillUsage(store: Store, adapter: ThreadAdapter, modelO
     if (!run.threadId || run.status === "working") continue;
     const at = run.finishedAt ?? run.startedAt;
     if (at < cutoff) continue;
-    const m = modelOf(run.spaceId);
+    const m = run.model ?? modelOf(run.spaceId);
     await recordThread(store, adapter, {
       id: `analysis:${run.id}`, spaceId: run.spaceId, at, operation: "analysis", provider: m.provider, effort: m.effort ?? null,
       threadId: run.threadId, url: run.url || null, ok: run.status === "done", error: run.status === "done" ? null : run.error,

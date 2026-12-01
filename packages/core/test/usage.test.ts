@@ -79,14 +79,17 @@ describe("T3 log reader", () => {
 
   test("takes the LAST result event", () => {
     expect(readThreadUsage(dir, "mcp:abc")).toEqual({
-      costUsd: 0.0985724, durationMs: 95000, numTurns: 7, inputTokens: 4, outputTokens: 847, cacheReadTokens: 78944, cacheWriteTokens: 20550, model: "claude-sonnet-5-5",
+      costUsd: 0.0985724, durationMs: 95000, numTurns: 7, inputTokens: 4, outputTokens: 847, cacheReadTokens: 78944, cacheWriteTokens: 20550, model: "claude-sonnet-5-5", provider: null,
     });
   });
   test("missing file or fields give null, never throw", () => {
     expect(readThreadUsage(dir, "mcp:nope")).toBeNull();
     expect(readThreadUsage("/no/such/dir", "mcp:abc")).toBeNull();
     expect(parseThreadUsage("nothing here")).toBeNull();
-    expect(parseThreadUsage('{"total_cost_usd":1.5}')).toEqual({ costUsd: 1.5, durationMs: null, numTurns: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, model: null });
+    expect(parseThreadUsage('{"total_cost_usd":1.5}')).toEqual({ costUsd: 1.5, durationMs: null, numTurns: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, model: null, provider: null });
+    // The account the thread ran with comes from the provider session id; the far-away duration is found too.
+    const far = `"providerSessionId":"provider-session:provider-instance:claudeAgent_x:thread:mcp%3Aq:1","total_cost_usd":2,"usage":{"input_tokens":1}${" ".repeat(9000)},"duration_ms":40127`;
+    expect(parseThreadUsage(far)).toMatchObject({ costUsd: 2, durationMs: 40127, provider: "claudeAgent_x" });
   });
   test("handles escaped JSON inside a string and the adapter wires logsDir", async () => {
     const esc = JSON.stringify({ line: '{"duration_ms":10,"total_cost_usd":0.25,"usage":{"input_tokens":3,"output_tokens":4}}' });

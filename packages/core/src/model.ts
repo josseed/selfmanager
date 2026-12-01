@@ -304,6 +304,8 @@ export interface AnalysisRun {
   error: string | null;
   /** Topic summary returned by the analysis. */
   topicSummary: string | null;
+  /** Account (T3 provider instance), model and effort the thread was started with (runs before this field: unknown). */
+  model?: { provider: string; model: string; effort?: string };
 }
 
 /** Context for the new session of a merge ("Unir… → crear sesión nueva"). */
@@ -431,4 +433,6 @@ export interface ThreadUsage {
   cacheReadTokens: number | null;
   cacheWriteTokens: number | null;
   model: string | null;
+  /** T3 provider instance (account) the thread ran with, from the log's provider session id. */
+  provider?: string | null;
 }
