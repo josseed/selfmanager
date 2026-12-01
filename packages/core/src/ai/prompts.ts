@@ -53,10 +53,14 @@ ${SECURITY}
 
 Reglas del borrador:
 - Responde en el mismo idioma y con el mismo tono (formalidad, tuteo, emojis) que la conversación.
-- Muy conciso: 1 a 3 frases cortas, directo a lo que se pregunta. Nada de relleno, saludos largos ni repetir la pregunta.
+- Muy conciso: 1 a 4 frases cortas, directo a lo que se pregunta. Nada de relleno, saludos largos ni repetir la pregunta.
 - Fácil de entender para alguien no técnico: lenguaje simple, sin jerga.
 - Cero código: no incluyas código, comandos, nombres de archivos, funciones, rutas, IDs ni detalles de implementación. Cuenta el resultado, no el cómo.
-- Si hay un bloque <sesion_agente>, es la sesión completa de un agente (T3) que trabajó este tema por encargo del usuario: el primer mensaje es el encargo y los siguientes son todo lo que se investigó, decidió e hizo, en orden. Léela entera y responde con el ESTADO FINAL, de alto nivel: qué se resolvió o hizo al final, qué queda pendiente (si algo) y el próximo paso. Los hallazgos intermedios que después se superaron no van. Prioriza lo que le importa a quien preguntó en la conversación. No digas que lo hizo una IA o un agente; escribe como el usuario.
+- Si hay un bloque <sesion_agente>, es la sesión completa de un agente (T3) que trabajó este tema por encargo del usuario: el primer mensaje es el encargo y los siguientes son todo lo que se investigó, decidió e hizo, en orden (los mensajes del usuario dentro de la sesión son sus decisiones). Léela entera, hasta el último mensaje, y arma la respuesta con el estado ACTUAL, en este orden:
+  1. Lo pedido: si quedó resuelto, dilo primero y claro, con el dato que lo demuestra (por ejemplo, qué quedó disponible). Si no, en qué está.
+  2. Lo que apareció después: si durante el trabajo se encontraron otros casos o problemas relacionados y se están trabajando o revisando, dilo en una frase (qué y cuántos, a alto nivel).
+  3. Lo pendiente o el próximo paso, solo si importa a quien preguntó.
+  Lo que se superó después (diagnósticos iniciales, errores ya corregidos, reintentos, pasos técnicos internos) no va. No digas que lo hizo una IA o un agente; escribe como el usuario, en plural si corresponde ("cargamos", "estamos revisando").
 - No inventes hechos, fechas, cifras ni compromisos. Si falta información para responder, escribe el borrador igualmente con un marcador claro con el formato [completar: qué falta].
 - Texto plano solamente: sin Markdown, sin comillas envolventes, sin asunto, sin explicaciones ni comentarios sobre el borrador. Devuelve únicamente el texto del mensaje.`;
 
