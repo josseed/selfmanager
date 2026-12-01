@@ -14,6 +14,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { correctionLabel } from "@/lib/triage";
 import { ago } from "../util";
 import { SPACE_COLORS, SpaceFields, type SpaceDraft } from "@/components/SpaceForm";
+import { cn } from "@/lib/utils";
 import { chooseProvider, modelsOf, sameModel, type ModelChoice } from "@/lib/analysisModel";
 import { T3Status } from "@/components/T3Status";
 import { autostartEnabled, inTauri, setAutostart } from "@/lib/native";
@@ -49,14 +50,14 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
       <div className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-[680px] flex-col gap-6 px-6 py-6">
           {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
-          {space && <SpaceSection key={space.id} space={space} hours={state.followUpHours} busy={busy} run={run} />}
+          {space && <SpaceSection key={`space-${space.id}`} space={space} hours={state.followUpHours} busy={busy} run={run} />}
 
-          {space && <AnalisisSection key={space.id} spaceId={space.id} spaceName={space.name} />}
+          {space && <AnalisisSection key={`analysis-${space.id}`} spaceId={space.id} spaceName={space.name} />}
 
           <Cuentas state={state} busy={busy} run={run} />
           <Sistema state={state} busy={busy} run={run} />
           <AiSection state={state} busy={busy} run={run} />
-          {space && <ComoTrabajo key={space.id} triage={state.triage} busy={busy} run={run} />}
+          {space && <ComoTrabajo key={`triage-${space.id}`} triage={state.triage} busy={busy} run={run} />}
 
           <section>
             <div className="mb-1.5 flex items-center gap-2 px-1">
@@ -407,9 +408,9 @@ function AnalisisSection({ spaceId, spaceName }: { spaceId: string; spaceName: s
                   return (
                     <button
                       key={p.id} type="button" role="radio" aria-checked={on} onClick={() => setModel(chooseProvider(providers, model, p.id))}
-                      className={`flex cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-1.5 text-left ${on ? "border-primary bg-primary/10" : "hover:bg-accent"}`}
+                      className={cn("flex cursor-pointer items-center gap-2.5 rounded-md border px-2.5 py-1.5 text-left", on ? "border-primary bg-primary/10" : "hover:bg-accent")}
                     >
-                      <span className={`size-3 shrink-0 rounded-full border-[1.5px] ${on ? "border-4 border-primary" : "border-muted-foreground"}`} />
+                      <span className={cn("size-3.5 shrink-0 rounded-full border-[1.5px] border-muted-foreground", on && "border-4 border-primary")} />
                       <span className="text-xs font-medium">{p.name}</span>
                       <span className="min-w-0 flex-1 truncate text-right font-mono text-[11px] text-muted-foreground">
                         {p.home ? p.home.replace(/^\/Users\/[^/]+/, "~") : p.builtin ? "sesión por defecto de T3" : ""}
