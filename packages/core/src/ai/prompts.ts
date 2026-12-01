@@ -15,7 +15,7 @@ export function messageBlock(m: Message): string {
   const flat = plainText(m.text);
   const text = flat.length > MAX_TEXT ? `${flat.slice(0, MAX_TEXT)}…` : flat;
   // The user's own messages are unmistakable: author "Tú" plus mine="true". Absent `mine` keeps the old output.
-  const who = m.mine === true ? `author="Tú" mine="true"` : `author="${esc(m.author)}"`;
+  const who = m.mine === true ? `author="Tú" mine="true"` : `author="${esc(m.author)}${m.bot ? " (bot)" : ""}"`;
   return `<message id="${esc(m.id)}" ${who} at="${esc(m.at)}">\n${esc(text)}\n</message>`;
 }
 
@@ -279,6 +279,7 @@ Juzga cada conversación como un todo, sobre todo cómo TERMINA. Elige exactamen
 - info: nada que hacer para el usuario: saludos, agradecimientos, "ok", emojis, stickers, mensajes vacíos o archivos sin texto, avisos FYI, charla entre otras personas, preguntas a bots (por ejemplo Atenea) que el bot ya contestó, y todo lo que el <perfil> diga que no es trabajo del usuario.
 
 Reglas:
+- Un autor marcado "(bot)" es un bot o integración. Sus publicaciones (informes, hallazgos, alertas) cuentan como cualquier mensaje: si encajan con la regla del <monitor> (por ejemplo "avísame de los hallazgos nuevos"), son te_toca aunque nadie pida nada directamente; si no encajan, info.
 - En un hilo de un canal monitoreado el usuario no tiene por qué estar mencionado: deciden la regla del <monitor> y el <perfil>; si no encajan, prefiere info.
 - Si dudas entre te_toca e info en un mensaje directo al usuario, elige te_toca solo si hay una pregunta o petición real. Nunca crees trabajo a partir de mensajes sociales.
 - Si <decision_usuario> es not_mine, devuelve te_toca solo si hay mensajes más nuevos que piden algo directamente al usuario.

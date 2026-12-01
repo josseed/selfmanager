@@ -204,19 +204,26 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const isHuman = (m: Json, me: string | undefined) =>
     (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !m.bot_id && !!m.user && m.user !== me;
 
+  /** Wave 11: a top-level post of a bot (replies of bots inside threads are never triggers). */
+  const isBotTop = (m: Json) =>
+    !!m.bot_id && (!m.subtype || m.subtype === "bot_message") && (!m.thread_ts || m.thread_ts === m.ts);
+
   async function toMessage(account: Account, token: string, info: AuthInfo, channel: string, m: Json, url?: string): Promise<Message> {
     const threadTs: string = m.thread_ts ?? m.ts;
+    const bot = !!m.bot_id;
+    const author = bot ? String(m.bot_profile?.name || m.username || (m.user ? await authorName(account, token, m.user) : "") || "bot") : await authorName(account, token, m.user);
     return {
       id: `${account.id}:${channel}:${m.ts}`,
       accountId: account.id,
       placeId: `${account.id}:${channel}`,
-      author: await authorName(account, token, m.user),
+      author,
       text: await resolveText(account, token, String(m.text ?? "")),
       where: await whereOf(account, token, channel),
       at: tsToIso(m.ts),
       url: url ?? permalink(info, channel, m.ts, m.thread_ts),
       threadKey: `${channel}:${threadTs}`,
       ...(m.user && m.user === account.me ? { mine: true } : {}),
+      ...(bot ? { bot: true } : {}),
     };
   }
 
@@ -224,13 +231,13 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const isHumanOrMine = (m: Json) =>
     (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !m.bot_id && !!m.user;
 
-  /** History of one conversation since a ts (null → last 24h), oldest first, humans only. */
-  async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined, maxWaitSecs = 60) {
+  /** History of one conversation since a ts (null → last 24h), oldest first, humans only (`withBots`: top-level bot posts too). */
+  async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined, maxWaitSecs = 60, withBots = false) {
     const oldest = since ?? fmtTs(Date.now() / 1000 - DAY);
     const j = await call(token, "conversations.history", { channel, oldest, limit: MAX_PER_PLACE }, maxWaitSecs);
     const raw: Json[] = (j.messages ?? []).filter((m: Json) => Number(m.ts) > Number(oldest));
     const latest = raw.reduce<string | undefined>((a, m) => (!a || Number(m.ts) > Number(a) ? m.ts : a), undefined);
-    const kept = raw.filter((m) => isHuman(m, account.me)).sort((a, b) => Number(a.ts) - Number(b.ts));
+    const kept = raw.filter((m) => isHuman(m, account.me) || (withBots && isBotTop(m))).sort((a, b) => Number(a.ts) - Number(b.ts));
     const messages: Message[] = [];
     for (const m of kept) messages.push(await toMessage(account, token, info, channel, m));
     // Last top-level message of the user here: in a DM, anything before it is already answered.
@@ -385,7 +392,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
           wheres.set(`${account.id}:${channel}`, `#${place.name}`);
           chanNames.set(`${account.id}:${channel}`, place.name);
         }
-        const r = await historySince(account, token, info, channel, cur[channel]);
+        const r = await historySince(account, token, info, channel, cur[channel], 60, true);
         messages.push(...r.messages);
         if (r.latest) next[channel] = r.latest;
         // Replies never show up in conversations.history: read threads with new activity too.
@@ -399,6 +406,22 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       const seen = new Set<string>();
       const unique = messages.filter((m) => !seen.has(m.id) && !!seen.add(m.id));
       return { messages: unique.sort(byTime), cursor: { value: JSON.stringify(next) } };
+    },
+
+    async botPostsSince(account, places, sinceIso) {
+      const token = await tokenFor(account);
+      const info = await authInfo(account, token);
+      const oldest = fmtTs(Date.parse(sinceIso) / 1000);
+      const out: Message[] = [];
+      for (const place of places) {
+        const channel = placeChannel(account, place);
+        if (place.kind === "channel" && place.name) wheres.set(`${account.id}:${channel}`, `#${place.name}`);
+        const j = await call(token, "conversations.history", { channel, oldest, limit: MAX_PER_PLACE });
+        for (const m of ((j.messages ?? []) as Json[]).filter((x) => Number(x.ts) > Number(oldest) && isBotTop(x))) {
+          out.push(await toMessage(account, token, info, channel, m));
+        }
+      }
+      return out.sort(byTime);
     },
 
     async directToMe(account, since) {
@@ -508,7 +531,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
           cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
           if (!cursor) break;
         }
-        raw = raw.filter(isHumanOrMine).sort((a, b) => Number(a.ts) - Number(b.ts));
+        raw = raw.filter((m) => isHumanOrMine(m) || (m.ts === threadTs && isBotTop(m))).sort((a, b) => Number(a.ts) - Number(b.ts)); // a bot's root post is context too
         raw = raw.filter((m, k) => raw.findIndex((n) => n.ts === m.ts) === k);
         const root = raw.find((m) => m.ts === threadTs);
         const replies = raw.filter((m) => m.ts !== threadTs);

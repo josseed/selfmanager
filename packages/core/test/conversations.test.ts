@@ -719,7 +719,7 @@ describe("failures", () => {
     expect((await getState()).triage).toMatchObject({ pending: 0, error: null });
   });
 
-  test("conversations the AI skipped are retried up to 3 times, then dropped", async () => {
+  test("direct conversations the AI skipped keep retrying (never dropped)", async () => {
     ai.script = () => null;
     conn.say(m("1", "¿puedes?", 0));
     await tick();
@@ -727,9 +727,9 @@ describe("failures", () => {
       clock += 3 * MIN;
       await app.conversations.drain();
     }
-    expect(ai.batches).toHaveLength(3);
+    expect(ai.batches.length).toBeGreaterThan(3);
     expect(store.list("item")).toEqual([]);
-    expect((await getState()).triage.pending).toBe(0);
+    expect((await getState()).triage.pending).toBe(1);
   });
 
   test("a message that arrives while the AI works keeps the conversation pending", async () => {

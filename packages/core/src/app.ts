@@ -13,6 +13,7 @@ import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeR
 import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
+import { dropHealth, healthOf, startOfDay } from "./monitor-health";
 import type { Account, AgentSession, Item, Message, Monitor, Place } from "./model";
 import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
@@ -236,6 +237,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       // Wave 8: what the AI closed by itself stays listed in its monitor.
       const mine = items.filter((i) => i.monitorId === m.id && !i.supersededBy && (i.state !== "done" || i.conversation?.autoClosed));
       const open = mine.filter((i) => i.state !== "done");
+      const h = healthOf(store, m.id, Date.now());
+      const today = startOfDay(Date.now());
       return {
         ...m,
         sources: m.placeIds.flatMap((id) => {
@@ -250,9 +253,14 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           doubt: open.filter((i) => !i.conversation && i.verdict === "doubt").length,
         },
         messages: mine,
-        health: { checkedAt: null, readToday: 0, forYouToday: 0, discardedToday: 0 }, // Wave 11: filled by core
-        failures: [],
-        botsSeen: [],
+        health: {
+          checkedAt: h.checkedAt, readToday: h.readToday,
+          // Today = local day of this process.
+          forYouToday: mine.filter((i) => i.conversation?.status === "te_toca" && Date.parse(i.conversation.analyzedAt) >= today).length,
+          discardedToday: mine.filter((i) => i.conversation?.autoClosed && Date.parse(i.conversation.autoClosed.at) >= today).length,
+        },
+        failures: engine.failures(m),
+        botsSeen: h.botsSeen,
       };
     });
     const hidden = analysisProjectIds(store); // analysis projects are not shown as normal projects
@@ -371,6 +379,20 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     } catch {
       return [item.message]; // context is best effort
     }
+  }
+
+  /** Wave 11: bot names to skip: <= 30, each <= 80 chars, trimmed, deduped (case-insensitive). Undefined = not given. */
+  function ignoredBotsOf(b: Body): string[] | undefined {
+    const raw = b.ignoredBots;
+    if (raw === undefined) return undefined;
+    if (!Array.isArray(raw) || raw.length > 30) throw bad("invalid ignoredBots");
+    const out = new Map<string, string>();
+    for (const n of raw) {
+      if (typeof n !== "string" || n.trim().length > 80) throw bad("invalid ignoredBots");
+      const t = n.trim();
+      if (t && !out.has(t.toLowerCase())) out.set(t.toLowerCase(), t);
+    }
+    return [...out.values()];
   }
 
   /** Validates the places of a monitor body: they must belong to accounts of the active space. */
@@ -755,16 +777,26 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (typeof b.notify !== "boolean") throw bad("invalid notify");
       const places = monitorPlaces(b, space);
       places.forEach((p) => store.put("place", p));
-      const mon: Monitor = { id: `mon-${crypto.randomUUID().slice(0, 8)}`, spaceId: space, name, rule, placeIds: places.map((p) => p.id), notify: b.notify };
+      const ignoredBots = ignoredBotsOf(b);
+      const mon: Monitor = { id: `mon-${crypto.randomUUID().slice(0, 8)}`, spaceId: space, name, rule, placeIds: places.map((p) => p.id), notify: b.notify, ...(ignoredBots ? { ignoredBots } : {}) };
       store.put("monitor", mon);
       return json(await state());
     }
 
-    if (seg[0] === "monitors" && (seg.length === 2 || (seg.length === 3 && seg[2] === "remove"))) {
+    if (seg[0] === "monitors" && (seg.length === 2 || (seg.length === 3 && (seg[2] === "remove" || seg[2] === "retry")))) {
       const mon = store.get("monitor", seg[1]);
       if (!mon || mon.spaceId !== activeSpaceId()) throw notFound();
+      if (seg[2] === "retry") {
+        notDemo();
+        const b = await readBody().catch(() => ({}) as Body);
+        const failureId = b.failureId === undefined || b.failureId === null ? undefined : str(b, "failureId", 400);
+        if (failureId && !engine.failures(mon).some((f) => f.id === failureId)) throw notFound();
+        await engine.retryFailures(mon, failureId);
+        return json(await state());
+      }
       if (seg.length === 3) {
         store.deleteSettings(monitorCursorPrefix(mon.id));
+        dropHealth(store, mon.id);
         // Its messages stay readable but leave Ahora.
         for (const i of store.list("item", mon.spaceId)) {
           if (i.monitorId === mon.id && i.state !== "done") store.update("item", i.id, { state: "done", closedAt: new Date().toISOString() });
@@ -780,6 +812,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         if (typeof b.notify !== "boolean") throw bad("invalid notify");
         patch.notify = b.notify;
       }
+      const ignoredBots = ignoredBotsOf(b);
+      if (ignoredBots) patch.ignoredBots = ignoredBots;
       if (b.places !== undefined) {
         const places = monitorPlaces(b, mon.spaceId);
         places.forEach((p) => store.put("place", p));
@@ -874,6 +908,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           if (!conv) throw bad("item is not a conversation");
           return json(conversations.notMine(item, reasonOf()));
         }
+        case "seen":
+          // Idempotent: only the first open sets it; nothing else changes and nothing is re-analysed.
+          return json(item.seenAt ? item : store.update("item", item.id, { seenAt: new Date().toISOString() }));
         case "undoAuto": {
           if (!conv) throw bad("item is not a conversation");
           return json(conversations.undoAuto(item, reasonOf()));

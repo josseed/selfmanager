@@ -103,7 +103,44 @@ describe("slack connector", () => {
   describe("fetchNew", () => {
     const place = { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" as const };
 
-    test("sin cursor: últimas 24h, filtra bots, sistema y mensajes propios", async () => {
+    test("Wave 11: un post de bot de nivel superior se lee con su nombre y bot:true; sus respuestas en hilos no", async () => {
+      const t1 = ts(300), t2 = ts(200), t3 = ts(100);
+      const s = setup({
+        "conversations.history": () => ({
+          ok: true,
+          messages: [
+            { ts: t3, bot_id: "B1", text: "respuesta de bot", thread_ts: t1 },
+            { ts: t2, bot_id: "B1", subtype: "bot_message", text: "otro hallazgo", username: "Dwight" },
+            { ts: t1, bot_id: "B1", user: "UBOT", text: "hallazgo", bot_profile: { name: "Dwight Schrute" } },
+          ],
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.fetchNew(account, [place], { value: null });
+      expect(r.messages.map((m) => [m.text, m.author, m.bot])).toEqual([
+        ["hallazgo", "Dwight Schrute", true],
+        ["otro hallazgo", "Dwight", true],
+      ]);
+    });
+
+    test("Wave 11: botPostsSince devuelve solo posts de bot de nivel superior recientes", async () => {
+      const t1 = ts(300), t2 = ts(200), t3 = ts(100);
+      const s = setup({
+        "conversations.history": () => ({
+          ok: true,
+          messages: [
+            { ts: t3, user: "UALICE", text: "humano" },
+            { ts: t2, bot_id: "B1", text: "en hilo", thread_ts: t1 },
+            { ts: t1, bot_id: "B1", text: "hallazgo", bot_profile: { name: "Dwight Schrute" } },
+          ],
+        }),
+      });
+      withToken(s);
+      const r = await s.slack.botPostsSince!(account, [place], new Date(Date.now() - 48 * 3600_000).toISOString());
+      expect(r.map((m) => [m.text, m.author, m.bot])).toEqual([["hallazgo", "Dwight Schrute", true]]);
+    });
+
+    test("sin cursor: últimas 24h, filtra sistema y mensajes propios (los bots de nivel superior se quedan)", async () => {
       const t1 = ts(300), t2 = ts(200), t3 = ts(100), t4 = ts(50);
       const s = setup({
         "conversations.history": () => ({
@@ -119,8 +156,8 @@ describe("slack connector", () => {
       });
       withToken(s);
       const r = await s.slack.fetchNew(account, [place], { value: null });
-      expect(r.messages.map((m) => m.text)).toEqual(["hola", "hilo"]);
-      const [m1, m2] = r.messages;
+      expect(r.messages.map((m) => m.text)).toEqual(["hola", "bot", "hilo"]);
+      const [m1, , m2] = r.messages;
       expect(m1).toMatchObject({ id: `acc1:C1:${t1}`, accountId: "acc1", placeId: "acc1:C1", author: "alice", threadKey: `C1:${t1}` });
       expect(m1.url).toBe(`https://acme.slack.com/archives/C1/p${t1.replace(".", "")}`);
       expect(m2.author).toBe("Bob Paz");
