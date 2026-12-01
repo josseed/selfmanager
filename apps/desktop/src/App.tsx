@@ -4,6 +4,7 @@ import { Ahora } from "./screens/Ahora";
 import { Monitores } from "./screens/Monitores";
 import { Agentes } from "./screens/Agentes";
 import { Ajustes } from "./screens/Ajustes";
+import { Uso } from "./screens/Uso";
 import { Inicio } from "./screens/Inicio";
 import { Sidebar } from "@/components/Sidebar";
 import { CommandPalette } from "@/components/CommandPalette";
@@ -102,13 +103,13 @@ export function App() {
     try { setState(await api.switchSpace(id)); setSelected(null); setCursorId(null); setError(false); } catch { setError(true); }
   };
 
-  // Global keyboard: ⌘K palette and ⌘1-4 views. In Ahora, ⌘↵ in the reply opens the send dialog.
+  // Global keyboard: ⌘K palette and ⌘1-5 views. In Ahora, ⌘↵ in the reply opens the send dialog.
   const latest = useRef({ ctl, view });
   latest.current = { ctl, view };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") { e.preventDefault(); setPalette((o) => !o); return; }
-      if (e.metaKey && /^[1-4]$/.test(e.key)) { e.preventDefault(); setView(VIEWS[Number(e.key) - 1]!.id); return; }
+      if (e.metaKey && /^[1-5]$/.test(e.key)) { e.preventDefault(); setView(VIEWS[Number(e.key) - 1]!.id); return; }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -146,6 +147,7 @@ export function App() {
           {view === "ahora" && <Ahora state={state} ctl={ctl} refresh={refresh} />}
           {view === "monitores" && <Monitores state={state} onState={setState} refresh={refresh} />}
           {view === "agentes" && <Agentes state={state} initialQuery={agentesQuery} />}
+          {view === "uso" && <Uso key={state.activeSpaceId} />}
           {view === "ajustes" && <Ajustes state={state} onState={setState} />}
         </main>
       </div>

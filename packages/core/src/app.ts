@@ -1,12 +1,14 @@
 // HTTP routes of the core (see contract.ts). main.ts only wires this to Bun.serve.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { AnalysisEngine, AnalysisError, analysisProjectIds } from "./agents/analysis";
+import { AnalysisEngine, AnalysisError, analysisProjectIds, loadSettings as loadAnalysisSettings } from "./agents/analysis";
 import { DuplicateEngine, LIMITS as MERGE_LIMITS } from "./agents/duplicates";
 import { SEARCH_DEFAULT_LIMIT, SessionSearch } from "./agents/search";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
+import type { CliCall } from "./ai/shared";
 import type { AI, AiHost } from "./ai/types";
+import { backfillUsage, recordUsage, usageFor } from "./usage";
 import { ConnectorRegistry } from "./connectors/registry";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
@@ -159,6 +161,17 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     };
   }
 
+  /** One line in the usage log per AI call (never the text). */
+  function recordCliUsage(spaceId: string, c: AiChoice, call: CliCall) {
+    const u = call.usage;
+    recordUsage(store, {
+      spaceId: spaceId || null, source: "cli", operation: call.operation, provider: c.provider, account: c.account,
+      model: u?.model ?? null, effort: null, tier: call.tier, durationMs: u?.durationMs ?? call.wallMs,
+      inputTokens: u?.inputTokens ?? null, outputTokens: u?.outputTokens ?? null, cacheReadTokens: u?.cacheReadTokens ?? null,
+      cacheWriteTokens: u?.cacheWriteTokens ?? null, costUsd: u?.costUsd ?? null, ok: call.ok, error: call.error, threadId: null, url: null,
+    });
+  }
+
   /** The usable AI of a space: its override, else the app default; null when none/not ready/demo. Never throws. */
   async function aiFor(spaceId: string): Promise<AI | null> {
     if (!host || isDemo()) return null;
@@ -166,7 +179,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (!chosen) return null;
     try {
       if (await unusableReason(chosen)) return null;
-      const inner = host.forChoice(chosen);
+      const inner = host.forChoice(chosen, (call) => recordCliUsage(spaceId, chosen, call));
       return (await inner.ready()) ? tracked(chosen, inner) : null;
     } catch {
       return null;
@@ -181,6 +194,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const search = new SessionSearch({ store, adapter, topics, activeSpace: () => activeSpaceId(), autoContinue: true });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), async () => {
+    if (!isDemo()) await backfillUsage(store, adapter, (spaceId) => loadAnalysisSettings(store, spaceId).model).catch(() => undefined);
     await analysis.step();
     await duplicates.poll().catch(() => undefined);
     await search.step();
@@ -441,6 +455,10 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     const { pathname } = url;
     const post = req.method === "POST";
     if (req.method === "GET" && pathname === "/state") return json(await state());
+    if (req.method === "GET" && pathname === "/usage") {
+      const d = Number(url.searchParams.get("days") ?? 30);
+      return json(usageFor(store, activeSpaceId(), [7, 30, 90].includes(d) ? d : 30));
+    }
     const seg = pathname.split("/").filter(Boolean).map(decodeURIComponent);
 
     if (req.method === "GET" && seg[0] === "accounts" && seg[2] === "places" && seg.length === 3) {

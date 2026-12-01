@@ -203,6 +203,45 @@ export function seedDemo(store: Store, now = new Date()) {
     url: "https://app.t3.codes/", waitingSince: ago(now, 100), asksSomething: false, analysisOf: "s8",
   });
   items.forEach((i) => store.put("item", i));
+  seedUsage(store, now, work.id);
   store.setSetting("activeSpace", work.id);
   store.setSetting("demo", "1");
+}
+
+
+/** Fake AI usage over the last 40 days (deterministic) so the "Uso" screen is not empty in demo mode. */
+function seedUsage(store: Store, now: Date, spaceId: string) {
+  const ops: { op: string; tier: "fast" | "smart"; cost: number; out: number; ms: number }[] = [
+    { op: "classify", tier: "fast", cost: 0.004, out: 300, ms: 4000 },
+    { op: "summarize", tier: "fast", cost: 0.003, out: 250, ms: 3500 },
+    { op: "analyze", tier: "smart", cost: 0.06, out: 1500, ms: 25000 },
+    { op: "draft", tier: "smart", cost: 0.03, out: 600, ms: 12000 },
+    { op: "digest", tier: "fast", cost: 0.01, out: 700, ms: 9000 },
+    { op: "cluster", tier: "smart", cost: 0.12, out: 2500, ms: 45000 },
+    { op: "findSessions", tier: "fast", cost: 0.006, out: 200, ms: 5000 },
+  ];
+  for (let i = 0; i < 90; i++) {
+    const o = ops[(i * 7 + 3) % ops.length]!;
+    const k = 0.6 + ((i * 37) % 80) / 100;
+    const claude = i % 5 !== 4;
+    const failed = i % 23 === 11;
+    store.put("usageEvent", {
+      id: `demo-usage-${i}`, spaceId, at: new Date(now.getTime() - (i * 0.44 * 86_400_000) - (i % 7) * 3_600_000).toISOString(), source: "cli", operation: o.op,
+      provider: claude ? "claude" : "codex", account: claude ? "~/.claude-trabajo" : "~/.codex-personal", model: claude ? (o.tier === "fast" ? "claude-haiku-4-5" : "claude-sonnet-5-5") : null,
+      effort: null, tier: o.tier, durationMs: Math.round(o.ms * k), inputTokens: claude ? Math.round(3000 * k) : null, outputTokens: claude ? Math.round(o.out * k) : null,
+      cacheReadTokens: claude ? Math.round(9000 * k) : null, cacheWriteTokens: claude ? Math.round(1500 * k) : null, costUsd: claude && !failed ? +(o.cost * k).toFixed(4) : null,
+      ok: !failed, error: failed ? "Claude Code devolvió un error" : null, threadId: null, url: null,
+    });
+  }
+  for (let i = 0; i < 8; i++) {
+    store.put("usageEvent", {
+      id: `demo-usage-t3-${i}`, spaceId, at: new Date(now.getTime() - i * 3.3 * 86_400_000 - 3_600_000).toISOString(), source: "t3", operation: i % 3 === 2 ? "mergeContext" : "analysis",
+      provider: "claudeAgent", account: "Claude (trabajo)", model: "claude-sonnet-5-5", effort: "high", tier: null, durationMs: 90_000 + i * 20_000, inputTokens: 40 + i, outputTokens: 4000 + i * 300,
+      cacheReadTokens: 250_000 + i * 20_000, cacheWriteTokens: 30_000, costUsd: +(0.35 + i * 0.07).toFixed(3), ok: true, error: null, threadId: `mcp:demo-${i}`, url: "https://app.t3.codes/",
+    });
+  }
+  store.put("usageEvent", {
+    id: "demo-usage-session", spaceId, at: new Date(now.getTime() - 86_400_000).toISOString(), source: "t3", operation: "mergeSession", provider: "claudeAgent", account: "Claude (trabajo)",
+    model: null, effort: null, tier: null, durationMs: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, cacheWriteTokens: null, costUsd: 1.2, ok: true, error: null, threadId: "mcp:demo-s", url: null,
+  });
 }

@@ -9,6 +9,7 @@ import { isAbsolute, join, sep } from "node:path";
 import type { AnalysisView } from "../contract";
 import type { AgentProject, AgentSession, AnalysisRun, AnalysisSettings, AnalysisVerdict, Item, SessionAnalysis, SessionDuplicate } from "../model";
 import type { Store } from "../store";
+import { recordThread } from "../usage";
 import { WINDOW_DAYS } from "./topics";
 import { DEFAULT_PROVIDERS } from "./t3";
 import type { AgentAdapter, AgentModel, ProviderModels } from "./types";
@@ -725,22 +726,38 @@ export class AnalysisEngine {
 
   async poll(): Promise<void> {
     for (const run of this.store.list("analysisRun").filter((r) => r.status === "working")) {
-      let r: Awaited<ReturnType<AgentAdapter["get"]>>;
-      try {
-        r = await this.adapter.get(run.threadId);
-      } catch {
-        this.errors.set(run.spaceId, "No se pudo leer el análisis en T3");
-        if (Date.parse(run.startedAt) < this.now() - STALE_RUN_MS) this.fail(run, "El análisis tardó demasiado");
-        continue;
-      }
-      if (this.store.get("analysisRun", run.id)?.status !== "working") continue;
-      if (r.status === "working") {
-        if (Date.parse(run.startedAt) < this.now() - STALE_RUN_MS) this.fail(run, "El análisis tardó demasiado");
-        else this.errors.set(run.spaceId, null);
-      } else if (r.status === "waiting") this.fail(run, "El análisis hizo una pregunta y no puede seguir");
-      else if (r.status === "failed") this.fail(run, this.limitError(run.spaceId, r.lastReply) ?? "El thread de análisis falló en T3");
-      else this.complete(run, r.lastReply);
+      await this.pollOne(run);
+      await this.track(run.id);
     }
+  }
+
+  /** A finished run (done or failed) writes one usage event, read from T3's log. Idempotent. */
+  private async track(runId: string): Promise<void> {
+    const run = this.store.get("analysisRun", runId);
+    if (!run || run.status === "working" || !run.threadId) return;
+    const m = loadSettings(this.store, run.spaceId).model;
+    await recordThread(this.store, this.adapter, {
+      id: `analysis:${run.id}`, spaceId: run.spaceId, at: run.finishedAt ?? this.iso(), operation: "analysis", provider: m.provider, effort: m.effort ?? null,
+      threadId: run.threadId, url: run.url || null, ok: run.status === "done", error: run.status === "done" ? null : run.error,
+    }, this.now());
+  }
+
+  private async pollOne(run: AnalysisRun): Promise<void> {
+    let r: Awaited<ReturnType<AgentAdapter["get"]>>;
+    try {
+      r = await this.adapter.get(run.threadId);
+    } catch {
+      this.errors.set(run.spaceId, "No se pudo leer el análisis en T3");
+      if (Date.parse(run.startedAt) < this.now() - STALE_RUN_MS) this.fail(run, "El análisis tardó demasiado");
+      return;
+    }
+    if (this.store.get("analysisRun", run.id)?.status !== "working") return;
+    if (r.status === "working") {
+      if (Date.parse(run.startedAt) < this.now() - STALE_RUN_MS) this.fail(run, "El análisis tardó demasiado");
+      else this.errors.set(run.spaceId, null);
+    } else if (r.status === "waiting") this.fail(run, "El análisis hizo una pregunta y no puede seguir");
+    else if (r.status === "failed") this.fail(run, this.limitError(run.spaceId, r.lastReply) ?? "El thread de análisis falló en T3");
+    else this.complete(run, r.lastReply);
   }
 
   private fail(run: AnalysisRun, error: string) {

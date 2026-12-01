@@ -29,6 +29,7 @@ export function Sidebar({ state, view, setView, onSwitchSpace, openPalette }: Pr
     ahora: urgent > 0 ? { text: String(urgent), tone: "urgent" } : null,
     monitores: work > 0 ? { text: `${work} ${work === 1 ? "nuevo" : "nuevos"}`, tone: "urgent" } : null,
     agentes: active > 0 ? { text: `${active} ${active === 1 ? "activo" : "activos"}`, tone: "muted" } : null,
+    uso: null,
     ajustes: null,
   };
 

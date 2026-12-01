@@ -531,3 +531,45 @@ export interface SessionSearchRes {
  * the description, best first, each with a short `reason`. Returns SessionSearchRes. 409 without AI.
  */
 export interface SessionAiSearchReq { q: string; status?: AgentSession["status"] }
+
+// ---- Uso ------------------------------------------------------------------------------------------
+
+export type UsageGroup = "analisis" | "temas" | "mensajes" | "borradores" | "busqueda";
+
+export interface UsageTotals { costUsd: number; calls: number; failed: number; inputTokens: number; outputTokens: number; durationMs: number }
+
+/** Tokens in/out of a row (cache tokens are counted in `input`). */
+export interface UsageTokens { input: number; output: number }
+
+export interface UsageRecent {
+  id: string;
+  at: string;
+  operation: string;
+  label: string;
+  source: "cli" | "t3";
+  provider: string;
+  account: string | null;
+  model: string | null;
+  effort: string | null;
+  durationMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  costUsd: number | null;
+  ok: boolean;
+  error: string | null;
+  url: string | null;
+}
+
+/**
+ * GET /usage?days=7|30|90 (default 30) — AI consumed by Self Manager in the active space plus global
+ * events. Calls that create the user's own sessions ("mergeSession") are only in `userSessions`.
+ */
+export interface UsageView {
+  days: number;
+  totals: UsageTotals;
+  byDay: { date: string; costUsd: number; calls: number; byGroup: Record<string, number> }[];
+  byOperation: { operation: string; label: string; group: UsageGroup; calls: number; failed: number; costUsd: number; tokens: UsageTokens; durationMs: number }[];
+  byModel: { provider: string; account: string | null; model: string | null; effort: string | null; calls: number; costUsd: number; tokens: UsageTokens }[];
+  recent: UsageRecent[];
+  userSessions: { calls: number; costUsd: number };
+}
