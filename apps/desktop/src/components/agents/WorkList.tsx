@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useState } from "react";
 import { ChevronRight } from "lucide-react";
-import type { AreaView, TopicView } from "@/api";
+import type { AreaView, DuplicateView, TopicView } from "@/api";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
 import { OTHERS_COLOR } from "@/lib/areas";
 import { openExternal } from "@/lib/open";
 import { cn } from "@/lib/utils";
-import { buildWorkList, type WorkItem } from "@/lib/workList";
+import { buildWorkList, type DuplicatePair, type WorkItem } from "@/lib/workList";
+import { DuplicateCard, MergeDialog, type DuplicateActions } from "./Duplicates";
 import { SessionRow } from "./SessionRow";
 import { UNSORTED_ID } from "./TopicDetail";
 
@@ -17,10 +18,17 @@ const optionCls = "flex w-full cursor-pointer items-center justify-between round
 type AreaFilter = string | null | undefined;
 
 /** "Lista" view of Agentes: what needs you, what is running, what is still open this month, and what is done. */
-export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }: {
+export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, onOpenTopic, onDismiss, onMove }: {
   topics: TopicView[];
   areas: AreaView[];
   sin: TopicView | null;
+  duplicates: DuplicateView[];
+  /** The space's analysis is on (context of a merge can be written by AI). */
+  aiReady: boolean;
+  dupActions: DuplicateActions & {
+    reject: (id: string, rejected: boolean) => Promise<void>;
+    undo: (id: string) => Promise<void>;
+  };
   onOpenTopic: (id: string) => void;
   onDismiss: (id: string, dismissed: boolean) => void;
   onMove: (id: string, topicId: string | null) => void;
@@ -30,14 +38,29 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
   const [selId, setSelId] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
   const [moving, setMoving] = useState<WorkItem | null>(null);
+  const [mergeId, setMergeId] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ text: string; undo?: () => Promise<void> } | null>(null);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 8000);
+    return () => clearTimeout(t);
+  }, [toast]);
 
-  const all = useMemo(() => buildWorkList(topics, areas, sin), [topics, areas, sin]);
-  const list = useMemo(() => (filter === undefined ? all : buildWorkList(topics, areas, sin, filter)), [all, topics, areas, sin, filter]);
+  const all = useMemo(() => buildWorkList(topics, areas, sin, duplicates), [topics, areas, sin, duplicates]);
+  const list = useMemo(() => (filter === undefined ? all : buildWorkList(topics, areas, sin, duplicates, filter)), [all, topics, areas, sin, duplicates, filter]);
+  // Looked up in the unfiltered list so the dialog survives a filter change and keeps fresh context.
+  const mergePair: DuplicatePair | null = all.review.duplicates.find((p) => p.dup.id === mergeId) ?? null;
+  const fail = (e: unknown) => setToast({ text: e instanceof Error ? e.message : String(e) });
+  const reject = (p: DuplicatePair) => {
+    dupActions.reject(p.dup.id, true)
+      .then(() => setToast({ text: "Listo: este par no se volverá a proponer.", undo: () => dupActions.reject(p.dup.id, false) }))
+      .catch(fail);
+  };
 
   // Area chips: only areas that have something in the list.
   const chips = useMemo(() => {
     const has = new Set<string | null>();
-    const every = [...all.review.waiting, ...all.review.failed, ...all.review.olvidadas, ...all.working, ...all.ongoing.flatMap((g) => g.items), ...all.done];
+    const every = [...all.review.waiting, ...all.review.duplicates.flatMap((p) => [p.older, p.newer]), ...all.review.failed, ...all.review.olvidadas, ...all.working, ...all.ongoing.flatMap((g) => g.items), ...all.done];
     for (const i of every) has.add(i.area?.id ?? null);
     return { areas: areas.filter((a) => has.has(a.id)), others: has.has(null) };
   }, [all, areas]);
@@ -52,6 +75,8 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
     { key: "olvidadas", title: "Olvidadas", items: list.review.olvidadas },
   ].filter((s) => s.items.length > 0);
   const reviewItems = sections.flatMap((s) => s.items);
+  const pairs = list.review.duplicates;
+  const reviewTotal = reviewItems.length + pairs.length;
   const ongoingItems = list.ongoing.flatMap((g) => g.items);
   const ongoingTopics = list.ongoing.length;
   // Rows in screen order, for the keyboard cursor.
@@ -62,7 +87,7 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       if (el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable)) return;
-      if (e.metaKey || e.ctrlKey || e.altKey || moving || document.querySelector("[role=dialog]")) return;
+      if (e.metaKey || e.ctrlKey || e.altKey || moving || mergeId || document.querySelector("[role=dialog]")) return;
       if (visible.length === 0) return;
       const idx = visible.findIndex((i) => i.card.id === selId);
       const pick = (i: number) => {
@@ -80,7 +105,7 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [visible, selId, moving, onDismiss]);
+  }, [visible, selId, moving, mergeId, onDismiss]);
 
   const row = (i: WorkItem) => (
     <SessionRow
@@ -120,10 +145,24 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
         </span>
       </div>
 
-      <Section title="Por revisar" count={reviewItems.length} hint="lo más antiguo primero" tone="text-urgent">
-        {reviewItems.length === 0 ? <Empty>Nada por revisar.</Empty> : (
+      <Section title="Por revisar" count={reviewTotal} hint="lo más antiguo primero" tone="text-urgent">
+        {reviewTotal === 0 ? <Empty>Nada por revisar.</Empty> : (
           <div className="overflow-hidden rounded-lg border bg-card">
-            {sections.map((s) => (
+            {sections.filter((s) => s.key === "waiting").map((s) => (
+              <div key={s.key}>
+                <SubHeader>{s.title} · {s.items.length}</SubHeader>
+                {s.items.map(row)}
+              </div>
+            ))}
+            {pairs.length > 0 && (
+              <div>
+                <SubHeader className="text-violet-400">Posibles duplicadas · {pairs.length}</SubHeader>
+                {pairs.map((p) => (
+                  <DuplicateCard key={p.dup.id} pair={p} tag={<TopicChip topic={p.newer.topic} area={p.newer.area} />} onMerge={() => setMergeId(p.dup.id)} onReject={() => reject(p)} />
+                ))}
+              </div>
+            )}
+            {sections.filter((s) => s.key !== "waiting").map((s) => (
               <div key={s.key}>
                 <SubHeader>{s.title} · {s.items.length}</SubHeader>
                 {s.items.map(row)}
@@ -163,6 +202,27 @@ export function WorkList({ topics, areas, sin, onOpenTopic, onDismiss, onMove }:
           </button>
           {showDone && <div className="overflow-hidden rounded-lg border bg-card">{list.done.map(row)}</div>}
         </section>
+      )}
+
+      {mergePair && (
+        <MergeDialog
+          key={mergePair.dup.id} pair={mergePair} aiReady={aiReady} actions={dupActions}
+          onClose={() => setMergeId(null)}
+          onDone={(text, undoable) => {
+            const id = mergePair.dup.id;
+            setMergeId(null);
+            setToast({ text, undo: undoable ? () => dupActions.undo(id) : undefined });
+          }}
+        />
+      )}
+
+      {toast && (
+        <div role="status" className="fixed bottom-4 left-1/2 z-50 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-center gap-3 rounded-lg border bg-popover py-1.5 pr-1.5 pl-3 text-[12.5px] shadow-lg">
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <Button size="xs" variant="outline" onClick={() => { const u = toast.undo!; setToast(null); u().catch(fail); }}>Deshacer</Button>
+          )}
+        </div>
       )}
 
       <Dialog open={!!moving} onOpenChange={(o) => !o && setMoving(null)}>
@@ -206,8 +266,8 @@ function Section({ title, count, hint, tone, children }: { title: string; count:
   );
 }
 
-function SubHeader({ children }: { children: React.ReactNode }) {
-  return <div className="border-b bg-muted/40 px-2.5 py-1 text-[10.5px] uppercase tracking-wide text-muted-foreground">{children}</div>;
+function SubHeader({ children, className }: { children: React.ReactNode; className?: string }) {
+  return <div className={cn("border-b bg-muted/40 px-2.5 py-1 text-[10.5px] uppercase tracking-wide text-muted-foreground", className)}>{children}</div>;
 }
 
 function Empty({ children }: { children: React.ReactNode }) {

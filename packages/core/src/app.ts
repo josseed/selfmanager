@@ -2,6 +2,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AnalysisEngine, AnalysisError, analysisProjectIds } from "./agents/analysis";
+import { DuplicateEngine, LIMITS as MERGE_LIMITS } from "./agents/duplicates";
 import { SEARCH_DEFAULT_LIMIT, SessionSearch } from "./agents/search";
 import { TopicEngine } from "./agents/topics";
 import type { AgentAdapter } from "./agents/types";
@@ -176,10 +177,12 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const engine = new MessageEngine({ store, registry, ai: aiFor, interval: messageInterval, notices, conversations: convOpts });
   const conversations = engine.conversations;
   const analysis = new AnalysisEngine({ store, adapter, dataDir });
+  const duplicates = new DuplicateEngine({ store, adapter, analysis });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const search = new SessionSearch({ store, adapter, topics, activeSpace: () => activeSpaceId(), autoContinue: true });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), async () => {
     await analysis.step();
+    await duplicates.poll().catch(() => undefined);
     await search.step();
   });
   const sending = new Set<string>(); // items with a reply in flight
@@ -606,6 +609,36 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const b = (await readBody()) as { includeOld?: unknown };
       if (b.includeOld !== undefined && typeof b.includeOld !== "boolean") throw bad("invalid includeOld");
       await analysisCall(() => analysis.analyzeTopic(space, unsorted ? null : seg[1], b.includeOld === true));
+      return json(topics.map(space));
+    }
+
+    if (seg[0] === "duplicates" && seg.length === 3) {
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const id = seg[1];
+      const b = (await readBody()) as Body;
+      let ok: boolean;
+      if (seg[2] === "context") {
+        if (b.mode !== "ai" && b.mode !== "raw") throw bad("invalid mode");
+        if (b.mode === "ai") notDemo();
+        ok = await analysisCall(() => duplicates.context(space, id, b.mode as "ai" | "raw"));
+      } else if (seg[2] === "merge") {
+        if (b.keep !== undefined) {
+          ok = await analysisCall(async () => duplicates.keep(space, id, str(b, "keep", 200)!));
+        } else {
+          notDemo();
+          const title = str(b, "title", MERGE_LIMITS.title)!.trim();
+          const context = str(b, "context", MERGE_LIMITS.context)!;
+          if (b.start !== "wait" && b.start !== "go") throw bad("invalid start");
+          ok = await analysisCall(() => duplicates.mergeNew(space, id, { title, context, start: b.start as "wait" | "go" }));
+        }
+      } else if (seg[2] === "reject") {
+        if (typeof b.rejected !== "boolean") throw bad("invalid rejected");
+        ok = await analysisCall(async () => duplicates.reject(space, id, b.rejected as boolean));
+      } else if (seg[2] === "undo") {
+        ok = await analysisCall(async () => duplicates.undo(space, id));
+      } else throw notFound();
+      if (!ok) throw notFound();
       return json(topics.map(space));
     }
 

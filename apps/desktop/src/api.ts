@@ -96,7 +96,8 @@ export const api = {
 };
 
 // Wave 4: Agentes canvas (kept apart from `api` so it merges cleanly with the `open` call)
-import type { AgentMap, AnalysisSettingsReq, DismissReq, TopicUpdateReq, TopicMergeReq, SessionTopicReq, AreaUpdateReq, TopicAreaReq } from "@selfmanager/core/src/contract";
+import type { AgentMap, AnalysisSettingsReq, DismissReq, TopicUpdateReq, TopicMergeReq, SessionTopicReq, AreaUpdateReq, TopicAreaReq, DuplicateContextReq, DuplicateMergeReq, DuplicateRejectReq } from "@selfmanager/core/src/contract";
+export type { DuplicateView, DuplicateMergeReq } from "@selfmanager/core/src/contract";
 export type { AgentMap, AnalysisView, SessionAnalysisView, AnalysisSettingsReq, TopicView, SessionCard, MapProgress, TopicUpdateReq, TopicMergeReq, SessionTopicReq, AreaView, AreaUpdateReq, TopicAreaReq } from "@selfmanager/core/src/contract";
 
 export type { SessionHit, SessionSearchRes } from "@selfmanager/core/src/contract";
@@ -123,4 +124,9 @@ export const mapApi = {
   // Wave 6
   updateArea: (id: string, body: AreaUpdateReq) => post<AgentMap>(`/areas/${enc(id)}`, body),
   moveTopicArea: (id: string, areaId: string | null) => post<AgentMap>(`/topics/${enc(id)}/area`, { areaId } satisfies TopicAreaReq),
+  // Duplicate sessions
+  duplicateContext: (id: string, mode: "ai" | "raw") => post<AgentMap>(`/duplicates/${enc(id)}/context`, { mode } satisfies DuplicateContextReq),
+  mergeDuplicate: (id: string, body: DuplicateMergeReq) => post<AgentMap>(`/duplicates/${enc(id)}/merge`, body),
+  rejectDuplicate: (id: string, rejected: boolean) => post<AgentMap>(`/duplicates/${enc(id)}/reject`, { rejected } satisfies DuplicateRejectReq),
+  undoDuplicate: (id: string) => post<AgentMap>(`/duplicates/${enc(id)}/undo`, {}),
 };

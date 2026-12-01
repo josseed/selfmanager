@@ -7,7 +7,7 @@ import { lstatSync, mkdirSync, readlinkSync, realpathSync, rmSync, rmdirSync, st
 import { homedir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import type { AnalysisView } from "../contract";
-import type { AgentProject, AgentSession, AnalysisRun, AnalysisSettings, AnalysisVerdict, Item, SessionAnalysis } from "../model";
+import type { AgentProject, AgentSession, AnalysisRun, AnalysisSettings, AnalysisVerdict, Item, SessionAnalysis, SessionDuplicate } from "../model";
 import type { Store } from "../store";
 import { WINDOW_DAYS } from "./topics";
 import { DEFAULT_PROVIDERS } from "./t3";
@@ -222,7 +222,29 @@ export function buildAnalysisView(store: Store, spaceId: string, error: string |
 }
 
 interface ParsedEntry { id: string; verdict: AnalysisVerdict; reason: string; evidence: string; nextStep: string }
-interface Parsed { topicSummary: string; entries: ParsedEntry[] }
+export interface ParsedDuplicate { a: string; b: string; reason: string; keep: string | null }
+interface Parsed { topicSummary: string; entries: ParsedEntry[]; duplicates: ParsedDuplicate[] }
+
+/** Stable id of a pair: both session ids sorted. */
+export const pairId = (x: string, y: string) => (x < y ? `${x}|${y}` : `${y}|${x}`);
+
+/** Optional "duplicates" of a reply: bad entries are dropped (never fail the run), one pair per session pair. */
+export function parseDuplicates(raw: unknown, known: Set<string>): ParsedDuplicate[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Map<string, ParsedDuplicate>();
+  for (const d of raw.slice(0, 20)) {
+    if (!d || typeof d !== "object") continue;
+    const o = d as Record<string, unknown>;
+    if (!Array.isArray(o.ids) || o.ids.length !== 2) continue;
+    const [x, y] = o.ids;
+    if (typeof x !== "string" || typeof y !== "string" || x === y || !known.has(x) || !known.has(y)) continue;
+    const [a, b] = x < y ? [x, y] : [y, x];
+    const keep = o.keep === a || o.keep === b ? o.keep : null;
+    const reason = typeof o.reason === "string" ? clip(o.reason.trim(), LIMITS.reason) : "";
+    out.set(pairId(a, b), { a, b, reason, keep });
+  }
+  return [...out.values()];
+}
 
 /** The LAST ```json block of a reply, validated strictly. A string is the (generic) failure reason. */
 export function parseReply(reply: string | null, known: Set<string>): Parsed | string {
@@ -255,7 +277,7 @@ export function parseReply(reply: string | null, known: Set<string>): Parsed | s
     });
   }
   if (!entries.size) return "La respuesta no trae sesiones conocidas";
-  return { topicSummary: clip(o.topicSummary.trim(), LIMITS.topicSummary), entries: [...entries.values()] };
+  return { topicSummary: clip(o.topicSummary.trim(), LIMITS.topicSummary), entries: [...entries.values()], duplicates: parseDuplicates(o.duplicates, known) };
 }
 
 export interface AnalysisEngineOptions {
@@ -446,7 +468,7 @@ export class AnalysisEngine {
     return this.runs(spaceId).filter((r) => r.status === "working").length;
   }
 
-  private ready(spaceId: string): AnalysisSettings | null {
+  ready(spaceId: string): AnalysisSettings | null {
     const s = loadSettings(this.store, spaceId);
     return s.enabled && s.t3ProjectId && this.adapter.start ? s : null;
   }
@@ -507,15 +529,7 @@ export class AnalysisEngine {
   private async launch(spaceId: string, s: AnalysisSettings, topicId: string | null, all: AgentSession[]) {
     const sessions = all.slice(0, MAX_SESSIONS_PER_THREAD);
     const topic = topicId ? this.store.get("topic", topicId) : null;
-    const space = this.store.get("space", spaceId);
-    if (space && s.contextPath) {
-      try {
-        syncContextLinks(this.projectDir(space.name), s.contextPath); // repairs links if the context folder changed
-      } catch {
-        this.errors.set(spaceId, "No se pudo preparar la carpeta del proyecto de análisis");
-        throw new Error("links");
-      }
-    }
+    this.prepareProject(spaceId, s); // repairs links if the context folder changed
     const prompt = await this.prompt(spaceId, s.contextPath, topic?.name ?? null, topic?.summary ?? null, sessions);
     let started: AgentSession;
     try {
@@ -533,7 +547,20 @@ export class AnalysisEngine {
     this.errors.set(spaceId, null);
   }
 
-  private async prompt(spaceId: string, contextPath: string | null, topicName: string | null, topicSummary: string | null, sessions: AgentSession[]): Promise<string> {
+  /** Repairs the analysis project's links to the context folder. Throws (and records the error) when it cannot. */
+  prepareProject(spaceId: string, s: AnalysisSettings) {
+    const space = this.store.get("space", spaceId);
+    if (!space || !s.contextPath) return;
+    try {
+      syncContextLinks(this.projectDir(space.name), s.contextPath);
+    } catch {
+      this.errors.set(spaceId, "No se pudo preparar la carpeta del proyecto de análisis");
+      throw new Error("links");
+    }
+  }
+
+  /** "### Sesión …" data blocks (title, project, link, PRs, first ask, last messages) for analysis prompts. */
+  async sessionBlocks(spaceId: string, sessions: AgentSession[]): Promise<string> {
     const projects = new Map(this.projectsOf(spaceId).map((p) => [p.id, p]));
     const blocks: string[] = [];
     for (const s of sessions) {
@@ -570,6 +597,11 @@ export class AnalysisEngine {
         ].join("\n"),
       );
     }
+    return blocks.join("\n\n");
+  }
+
+  private async prompt(spaceId: string, contextPath: string | null, topicName: string | null, topicSummary: string | null, sessions: AgentSession[]): Promise<string> {
+    const blocks = await this.sessionBlocks(spaceId, sessions);
     return [
       "Estás analizando sesiones de trabajo antiguas de T3 para decir cuáles siguen haciendo falta.",
       "",
@@ -593,13 +625,17 @@ export class AnalysisEngine {
       "- innecesaria: ya no hace falta (reemplazada, abandonada a propósito, o el cambio ya está en otro lado).",
       "- olvidada: quedó a medias sin razón visible y conviene retomarla.",
       "",
+      "Además, busca sesiones DUPLICADAS: dos sesiones de esta lista que trabajan en lo mismo (mismo objetivo, se pisan o una rehízo lo de la otra).",
+      "- Solo pares claros; si no hay, deja la lista vacía. Temas parecidos pero con objetivos distintos NO son duplicadas.",
+      '- "keep": el id de la sesión con la que conviene quedarse si la otra ya no aporta nada; "nueva" si cada una tiene una parte útil y conviene unirlas en una sesión nueva.',
+      "",
       "SESIONES (datos):",
       "",
-      blocks.join("\n\n"),
+      blocks,
       "",
       "Termina tu respuesta con UN solo bloque ```json con exactamente esta forma (textos cortos, en español):",
       '```json',
-      '{ "topicSummary": "qué se hizo y qué falta en este tema", "sessions": [ { "id": "<id de la sesión>", "verdict": "terminada|vigente|innecesaria|olvidada", "reason": "máx. 200 caracteres", "evidence": "máx. 300 caracteres: qué viste (ramas, commits, PR)", "nextStep": "máx. 160 caracteres" } ] }',
+      '{ "topicSummary": "qué se hizo y qué falta en este tema", "sessions": [ { "id": "<id de la sesión>", "verdict": "terminada|vigente|innecesaria|olvidada", "reason": "máx. 200 caracteres", "evidence": "máx. 300 caracteres: qué viste (ramas, commits, PR)", "nextStep": "máx. 160 caracteres" } ], "duplicates": [ { "ids": ["<id>", "<id>"], "reason": "máx. 200 caracteres: por qué es el mismo trabajo", "keep": "<id>|nueva" } ] }',
       "```",
     ].join("\n");
   }
@@ -704,9 +740,25 @@ export class AnalysisEngine {
       this.store.put("sessionAnalysis", a);
       if (session) this.syncItem(run.spaceId, session, a, unchanged);
     }
+    this.saveDuplicates(run, parsed.duplicates, at);
     this.store.put("analysisRun", { ...run, status: "done", finishedAt: at, error: null, topicSummary: parsed.topicSummary || null });
     this.errors.set(run.spaceId, null);
     this.store.deleteSettings(snapKey(run.id));
+  }
+
+  /** New pairs open for review; a pair the user rejected or already merged is never proposed again. */
+  private saveDuplicates(run: AnalysisRun, dups: ParsedDuplicate[], at: string) {
+    for (const d of dups) {
+      const id = pairId(d.a, d.b);
+      const prev = this.store.get("sessionDuplicate", id);
+      if (prev && prev.status !== "open") continue;
+      if (this.store.get("sessionMerge", d.a) || this.store.get("sessionMerge", d.b)) continue;
+      const dup: SessionDuplicate = {
+        id, spaceId: run.spaceId, topicId: run.topicId, a: d.a, b: d.b, reason: d.reason, keep: d.keep,
+        runId: run.id, detectedAt: at, status: "open", context: prev?.context ?? null,
+      };
+      this.store.put("sessionDuplicate", dup);
+    }
   }
 
   // ---- Ahora ---------------------------------------------------------------------------------

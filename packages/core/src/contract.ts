@@ -314,7 +314,40 @@ export interface AgentMap {
   progress: MapProgress;
   /** Wave 5: analysis settings and state of the active space. */
   analysis: AnalysisView;
+  /** Open pairs of sessions doing the same work (both sessions exist, neither merged nor working). */
+  duplicates: DuplicateView[];
 }
+
+/** A pair of duplicate sessions to review in "Lista". */
+export interface DuplicateView {
+  id: string;
+  topicId: string | null;
+  a: string;
+  b: string;
+  reason: string;
+  /** Proposal: session id to keep, or null = join both in a new session. */
+  keep: string | null;
+  detectedAt: string;
+  /** Context for "crear sesión nueva", once requested. */
+  context: { mode: "ai" | "raw"; status: "working" | "done" | "failed"; title: string; text: string; error: string | null; url: string | null } | null;
+}
+
+/** POST /duplicates/:id/context — prepare the context of the new session. Returns AgentMap (poll until done). */
+export interface DuplicateContextReq { mode: "ai" | "raw" }
+
+/**
+ * POST /duplicates/:id/merge — resolve a pair. `keep`: the other session is joined into it (nothing is created in T3).
+ * Otherwise a new T3 session is started with `title` + `context`; both are joined into it. Returns AgentMap.
+ */
+export type DuplicateMergeReq =
+  | { keep: string }
+  | { title: string; context: string; start: "wait" | "go" };
+
+/** POST /duplicates/:id/reject — "No son lo mismo" (rejected: true) or undo. Returns AgentMap. */
+export interface DuplicateRejectReq { rejected: boolean }
+
+/** POST /duplicates/:id/undo — undoes a "keep" merge (a new T3 session cannot be undone). Returns AgentMap. */
+export type DuplicateUndoReq = Record<string, never>;
 
 export interface AnalysisView {
   enabled: boolean;
@@ -372,6 +405,8 @@ export interface SessionCard {
   manual: boolean;
   /** Wave 5: last analysis of this session (only for sessions older than 1 day), null if none yet. */
   analysis: SessionAnalysisView | null;
+  /** Joined into another session ("unida en …"): out of the attention lists. */
+  mergedInto: { id: string; title: string } | null;
 }
 
 export interface SessionAnalysisView {

@@ -306,6 +306,46 @@ export interface AnalysisRun {
   topicSummary: string | null;
 }
 
+/** Context for the new session of a merge ("Unir… → crear sesión nueva"). */
+export interface MergeContext {
+  /** "ai": written by a read-only thread in the analysis project; "raw": built from both threads, no AI. */
+  mode: "ai" | "raw";
+  status: "working" | "done" | "failed";
+  threadId: string | null;
+  url: string | null;
+  startedAt: string;
+  title: string;
+  text: string;
+  /** Short fixed text when failed (never thread contents). */
+  error: string | null;
+}
+
+/** Two sessions of a space that do the same work, detected by an analysis run. id = "a|b" (sorted). */
+export interface SessionDuplicate {
+  id: Id;
+  spaceId: Id;
+  topicId: Id | null;
+  a: Id;
+  b: Id;
+  reason: string;
+  /** Proposal of the analysis: session to keep, or null = join both in a new session. */
+  keep: Id | null;
+  runId: Id;
+  detectedAt: string;
+  /** open = to review; rejected = "No son lo mismo" (never proposed again); resolved = merged. */
+  status: "open" | "rejected" | "resolved";
+  context: MergeContext | null;
+}
+
+/** A session that was joined into another one ("unida en …"). id = the merged session. */
+export interface SessionMerge {
+  id: Id;
+  spaceId: Id;
+  into: Id;
+  pairId: Id;
+  at: string;
+}
+
 /** Per-space analysis settings (stored as a setting, not a doc). */
 export interface AnalysisSettings {
   enabled: boolean;
