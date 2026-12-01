@@ -18,7 +18,7 @@ const optionCls = "flex w-full cursor-pointer items-center justify-between round
 type AreaFilter = string | null | undefined;
 
 /** "Lista" view of Agentes: what needs you, what is running, what is still open this month, and what is done. */
-export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, onOpenTopic, onDismiss, onMove }: {
+export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, fixedFilter, onOpenTopic, onDismiss, onMove }: {
   topics: TopicView[];
   areas: AreaView[];
   sin: TopicView | null;
@@ -29,11 +29,15 @@ export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, 
     reject: (id: string, rejected: boolean) => Promise<void>;
     undo: (id: string) => Promise<void>;
   };
+  /** Shows only this area (null = "Otros") and hides the area chips (area detail). */
+  fixedFilter?: string | null;
   onOpenTopic: (id: string) => void;
   onDismiss: (id: string, dismissed: boolean) => void;
   onMove: (id: string, topicId: string | null) => void;
 }) {
-  const [filter, setFilter] = useState<AreaFilter>(undefined);
+  const fixed = fixedFilter !== undefined;
+  const [chosen, setFilter] = useState<AreaFilter>(undefined);
+  const filter: AreaFilter = fixed ? fixedFilter : chosen;
   const [openId, setOpenId] = useState<string | null>(null);
   const [selId, setSelId] = useState<string | null>(null);
   const [showDone, setShowDone] = useState(false);
@@ -65,7 +69,7 @@ export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, 
     return { areas: areas.filter((a) => has.has(a.id)), others: has.has(null) };
   }, [all, areas]);
   useEffect(() => {
-    if (filter === undefined) return;
+    if (fixed || filter === undefined) return;
     if (filter === null ? !chips.others : !chips.areas.some((a) => a.id === filter)) setFilter(undefined);
   }, [chips, filter]);
 
@@ -129,13 +133,13 @@ export function WorkList({ topics, areas, sin, duplicates, aiReady, dupActions, 
   return (
     <div className="flex flex-col">
       <div className="mb-3 flex flex-wrap items-center gap-1.5">
-        <button type="button" className={chipCls(filter === undefined)} onClick={() => setFilter(undefined)}>Todas</button>
-        {chips.areas.map((a) => (
+        {!fixed && <button type="button" className={chipCls(filter === undefined)} onClick={() => setFilter(undefined)}>Todas</button>}
+        {!fixed && chips.areas.map((a) => (
           <button key={a.id} type="button" className={chipCls(filter === a.id)} onClick={() => setFilter(a.id)}>
             <i className="size-2 rounded-[2px]" style={{ background: a.color }} />{a.name}
           </button>
         ))}
-        {chips.others && (
+        {!fixed && chips.others && (
           <button type="button" className={chipCls(filter === null)} onClick={() => setFilter(null)}>
             <i className="size-2 rounded-[2px]" style={{ background: OTHERS_COLOR }} />Otros
           </button>

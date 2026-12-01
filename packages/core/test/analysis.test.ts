@@ -269,9 +269,29 @@ describe("topes", () => {
     expect(adapter.starts.length).toBe(1);
   });
 
-  test("manual sin sesiones nuevas avisa en vez de no hacer nada", async () => {
+  test("manual sin sesiones de más de 1 día avisa en vez de no hacer nada", async () => {
     topicWith("tvacio", []);
-    await expect(engine.analyzeTopic("s1", "tvacio")).rejects.toThrow("No hay nada nuevo que analizar");
+    await expect(engine.analyzeTopic("s1", "tvacio")).rejects.toThrow("no tiene sesiones de más de 1 día");
+  });
+
+  test("manual sin nada nuevo vuelve a analizar el tema completo (p. ej. para buscar duplicadas)", async () => {
+    await enable();
+    putSession("a", "pa", 50);
+    putSession("b", "pa", 60);
+    putSession("c", "pa", 2); // less than a day: never analyzed
+    topicWith("t1", ["a", "b", "c"]);
+    await engine.analyzeTopic("s1", "t1");
+    adapter.finish("th1", block([entry("a"), entry("b")]));
+    await engine.poll();
+    expect(engine.eligible("s1").get("t1")).toBeUndefined(); // nothing new
+    await engine.analyzeTopic("s1", "t1");
+    expect(runs().at(-1)!.sessionIds.sort()).toEqual(["a", "b"]);
+    // the automatic launch never re-analyzes
+    adapter.finish("th2", block([entry("a"), entry("b")]));
+    await engine.poll();
+    const before = adapter.starts.length;
+    await engine.launchDue("s1");
+    expect(adapter.starts.length).toBe(before);
   });
 
   test("máximo 6 threads por día; el manual lo ignora; vuelve a las 24 h", async () => {
