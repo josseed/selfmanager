@@ -100,6 +100,49 @@ describe("slack connector", () => {
     expect(s.reqs.filter((r) => r.method === "users.conversations")).toHaveLength(2);
   });
 
+  describe("conversation (hilo)", () => {
+    const ref = { accountId: "acc1", key: "acc1:C1:100.000001", kind: "thread" as const, threadKey: "C1:100.000001", placeId: "acc1:C1" };
+    const replies = () => ({
+      ok: true,
+      messages: [
+        { ts: "100.000001", user: "UALICE", text: "pregunta", thread_ts: "100.000001" },
+        { ts: "100.000002", user: "UME", bot_id: "B9", app_id: "A9", text: "mi respuesta", thread_ts: "100.000001" },
+        { ts: "100.000003", bot_id: "B1", text: "respuesta de bot", thread_ts: "100.000001", bot_profile: { name: "T3" } },
+      ],
+    });
+
+    test("un mensaje propio con bot_id cuenta como mío; las respuestas de bots entran como contexto", async () => {
+      const s = setup({ "conversations.replies": replies });
+      withToken(s);
+      const out = await s.slack.conversation!(account, ref, 20);
+      expect(out.map((x) => [x.text, !!x.mine, !!x.bot])).toEqual([
+        ["pregunta", false, false],
+        ["mi respuesta", true, false],
+        ["respuesta de bot", false, true],
+      ]);
+    });
+
+    test("thread() también marca lo propio como mío", async () => {
+      const s = setup({ "conversations.replies": replies });
+      withToken(s);
+      const out = await s.slack.thread(account, { id: "acc1:C1:100.000001", threadKey: ref.threadKey } as any);
+      expect(out.find((x) => x.text === "mi respuesta")).toMatchObject({ mine: true });
+      expect(out.find((x) => x.text === "mi respuesta")!.bot).toBeUndefined();
+    });
+
+    test("una respuesta de bot en un hilo no es disparador en fetchNew", async () => {
+      const s = setup({
+        "conversations.history": () => ({ ok: true, messages: [{ ts: "100.000001", user: "UALICE", text: "x", reply_count: 2, latest_reply: "100.000003", thread_ts: "100.000001" }] }),
+        "conversations.replies": replies,
+      });
+      withToken(s);
+      const place = { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" as const };
+      const r = await s.slack.fetchNew(account, [place], { value: null });
+      expect(r.messages.map((x) => x.text)).not.toContain("respuesta de bot");
+      expect(r.messages.map((x) => x.text)).not.toContain("mi respuesta");
+    });
+  });
+
   describe("fetchNew", () => {
     const place = { id: "acc1:C1", accountId: "acc1", name: "infra", kind: "channel" as const };
 

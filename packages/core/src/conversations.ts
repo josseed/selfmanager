@@ -567,8 +567,8 @@ export class ConversationEngine {
     const iso = (m: Message) => (Number.isNaN(Date.parse(m.at)) ? nowIso : m.at);
 
     const decision = prev?.conversation?.userDecision;
-    if (prev?.conversation && decision && time(newest.at) <= time(decision.at)) {
-      // Your manual decision stands until something newer arrives: metadata only.
+    if (prev?.conversation && decision && !msgs.some((m) => !m.mine && time(m.at) > time(decision.at))) {
+      // Your manual decision stands until someone else writes something newer (your own messages keep it): metadata only.
       store.put("item", {
         ...prev,
         conversation: { ...prev.conversation, messages: msgs.length, lastMessageId: newest.id, lastMessageAt: iso(newest), analyzedAt: nowIso },

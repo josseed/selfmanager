@@ -210,7 +210,8 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
 
   async function toMessage(account: Account, token: string, info: AuthInfo, channel: string, m: Json, url?: string): Promise<Message> {
     const threadTs: string = m.thread_ts ?? m.ts;
-    const bot = !!m.bot_id;
+    const own = !!m.user && m.user === account.me; // posted from our app (chat.postMessage) carries bot_id/app_id but is still the user's
+    const bot = !!m.bot_id && !own;
     const author = bot ? String(m.bot_profile?.name || m.username || (m.user ? await authorName(account, token, m.user) : "") || "bot") : await authorName(account, token, m.user);
     return {
       id: `${account.id}:${channel}:${m.ts}`,
@@ -228,8 +229,11 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   }
 
   /** Like isHuman but keeps the account's own messages (Wave 8 conversations). */
-  const isHumanOrMine = (m: Json) =>
-    (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !m.bot_id && !!m.user;
+  const isHumanOrMine = (m: Json, me?: string) =>
+    (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !!m.user && (!m.bot_id || (!!me && m.user === me));
+
+  /** Inside a thread bots' replies are context too (never triggers: isHuman still drops them). */
+  const isBotReply = (m: Json) => !!m.bot_id && (!m.subtype || m.subtype === "bot_message" || m.subtype === "thread_broadcast");
 
   /** History of one conversation since a ts (null → last 24h), oldest first, humans only (`withBots`: top-level bot posts too). */
   async function historySince(account: Account, token: string, info: AuthInfo, channel: string, since: string | undefined, maxWaitSecs = 60, withBots = false) {
@@ -531,7 +535,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
           cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
           if (!cursor) break;
         }
-        raw = raw.filter((m) => isHumanOrMine(m) || (m.ts === threadTs && isBotTop(m))).sort((a, b) => Number(a.ts) - Number(b.ts)); // a bot's root post is context too
+        raw = raw.filter((m) => isHumanOrMine(m, account.me) || isBotReply(m)).sort((a, b) => Number(a.ts) - Number(b.ts)); // a bot's root post is context too
         raw = raw.filter((m, k) => raw.findIndex((n) => n.ts === m.ts) === k);
         const root = raw.find((m) => m.ts === threadTs);
         const replies = raw.filter((m) => m.ts !== threadTs);
@@ -539,7 +543,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       } else {
         const j = await call(token, "conversations.history", { channel, limit: Math.min(200, Math.max(limit * 2, limit)) });
         raw = ((j.messages ?? []) as Json[])
-          .filter(isHumanOrMine)
+          .filter((m) => isHumanOrMine(m, account.me))
           .sort((a, b) => Number(a.ts) - Number(b.ts))
           .slice(-limit);
       }

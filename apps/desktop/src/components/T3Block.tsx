@@ -5,7 +5,6 @@ import { ago } from "../util";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/field";
-import { StatusIcon } from "@/components/StatusIcon";
 import { SendToT3 } from "@/components/SendToT3";
 import { openExternal } from "@/lib/open";
 import { Kbd } from "@/components/ui/kbd";
@@ -30,40 +29,46 @@ export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentR
     setError(null);
     try { await api.clearAgent(item.id); refresh(); } catch { setError("No se pudo quitar la sesión."); setBusy(false); }
   };
+  const dot = { working: "bg-info animate-pulse", waiting: "bg-urgent", done: "bg-success", failed: "bg-urgent" }[run.status];
   return (
-    <div className="rounded-md border bg-background/60 p-3">
+    <div className="rounded-md border bg-background/60 px-3 py-2">
       <div className="flex items-center gap-2 text-xs">
-        <StatusIcon status={run.status} />
-        <span className="font-medium">{RUN_LABEL[run.status]}</span>
-        <span className="text-muted-foreground">T3 · {run.projectName} · {ago(run.startedAt)}</span>
-        <button type="button" onClick={() => openExternal(run.url)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir en T3<ExternalLink className="size-3" /></button>
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
-        {run.status === "working" ? (
-          <Button type="button" variant="ghost" size="xs" disabled title="T3 está trabajando">Volver a enviar</Button>
+        <span className={cn("size-2 shrink-0 rounded-full", dot)} title={RUN_LABEL[run.status]} />
+        <span className="font-semibold">T3</span>
+        <span className="shrink-0 text-muted-foreground">{run.projectName} · {ago(run.startedAt)}</span>
+        {run.reply && !open ? (
+          <span className="min-w-0 flex-1 truncate text-muted-foreground">{run.reply.replace(/\s+/g, " ")}</span>
         ) : (
-          <Button type="button" variant="ghost" size="xs" onClick={() => setResend(true)}>Volver a enviar</Button>
+          <span className="flex-1 text-muted-foreground">{run.reply ? "" : RUN_LABEL[run.status]}</span>
         )}
-        {confirm ? (
-          <span className="inline-flex items-center gap-1">
-            <span className="text-muted-foreground">¿Quitar la sesión de este ítem? Seguirá en T3.</span>
-            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void clear()}>Sí, quitar</Button>
-            <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>No</Button>
-          </span>
-        ) : (
-          <Button type="button" variant="ghost" size="xs" onClick={() => setConfirm(true)}>Quitar</Button>
+        {run.reply && (
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="shrink-0 text-info hover:underline">{open ? "Ocultar" : "Ver"}</button>
         )}
+        <button type="button" onClick={() => openExternal(run.url)} className="inline-flex shrink-0 items-center gap-1 text-info hover:underline">Abrir en T3<ExternalLink className="size-3" /></button>
       </div>
+      {open && run.reply && <div className="mt-2 whitespace-pre-wrap text-foreground/90">{run.reply}</div>}
+      {(open || run.status !== "done" || confirm) && (
+        <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
+          {run.status === "working" ? (
+            <Button type="button" variant="ghost" size="xs" disabled title="T3 está trabajando">Volver a enviar</Button>
+          ) : (
+            <Button type="button" variant="ghost" size="xs" onClick={() => setResend(true)}>Volver a enviar</Button>
+          )}
+          {confirm ? (
+            <span className="inline-flex items-center gap-1">
+              <span className="text-muted-foreground">¿Quitar la sesión de este ítem? Seguirá en T3.</span>
+              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void clear()}>Sí, quitar</Button>
+              <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>No</Button>
+            </span>
+          ) : (
+            <Button type="button" variant="ghost" size="xs" onClick={() => setConfirm(true)}>Quitar</Button>
+          )}
+        </div>
+      )}
       {run.status === "working" && (
         <p className="mt-1.5 text-xs text-muted-foreground">Cuando T3 termine o te pregunte algo, lo verás aquí y en Ahora → Esperando.</p>
       )}
       {resend && <SendToT3 item={item} state={state} open={resend} onOpenChange={setResend} onSent={refresh} />}
-      {run.reply && (
-        <div className="mt-2">
-          <div className={cn("whitespace-pre-wrap text-foreground/90", !open && "line-clamp-3")}>{run.reply}</div>
-          <button type="button" onClick={() => setOpen((o) => !o)} className="mt-1 text-xs text-muted-foreground hover:text-foreground">{open ? "Ocultar" : "Ver completa"}</button>
-        </div>
-      )}
       {run.status === "waiting" && (
         <form className="mt-2 flex gap-2" onKeyDown={(e) => { if (isSubmitShortcut(e)) { e.preventDefault(); e.currentTarget.requestSubmit(); } }} onSubmit={(e) => { e.preventDefault(); if (text.trim() && !busy) void answer(); }}>
           <Input value={text} onChange={(e) => setText(e.target.value)} placeholder="Responder a T3…" aria-label="Responder a T3" />

@@ -456,6 +456,18 @@ describe("your decisions", () => {
     expect(ai.batches.at(-1)![0].userDecision).toBe("done");
   });
 
+  test("your own newer message keeps the done decision; someone else's reopens it", async () => {
+    clock += 5 * MIN;
+    await call("POST", `/items/${D1}`, { action: "done" });
+    conn.say(m("2", "te lo mando", 30, { mine: true }));
+    await tick();
+    expect(item(D1).state).toBe("done");
+    expect(item(D1).conversation).toMatchObject({ lastMessageId: "a1:D1:2", messages: 2 });
+    conn.say(m("3", "gracias, ¿y lo otro?", 40));
+    await tick();
+    expect(item(D1).state).toBe("open");
+  });
+
   test("notMine closes it, stores a correction and teaches the next analyses", async () => {
     const r = await call("POST", `/items/${D1}`, { action: "notMine", reason: "es del equipo de datos" });
     expect(r.status).toBe(200);

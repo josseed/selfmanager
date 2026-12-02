@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
 import { hasThread, isReanalyzing, replyLabels, SENT_NOTE } from "@/lib/replyBox";
-import { onSubmitShortcut } from "@/lib/submitShortcut";
+import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 export const REPLY_BOX_ID = "monitor-reply";
 
@@ -13,7 +13,7 @@ export const REPLY_BOX_ID = "monitor-reply";
  * Reply box under a conversation. Nothing is sent but by the button / ⌘↵; a failed send keeps the text.
  * The unsent draft is stored with the item on blur and when the item is left (never per keystroke).
  */
-export function ReplyBox({ item, state, onSent }: { item: Item; state: AppState; onSent: () => void }) {
+export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; state: AppState; onSent: () => void; onSentDone?: () => void | Promise<void> }) {
   const [text, setText] = useState(item.draft ?? "");
   const saved = useRef(item.draft ?? "");
   const latest = useRef(text);
@@ -34,7 +34,7 @@ export function ReplyBox({ item, state, onSent }: { item: Item; state: AppState;
   const labels = replyLabels(hasThread(item));
   const body = text.trim();
 
-  const send = async () => {
+  const send = async (andDone = false) => {
     if (sending || !body) return;
     setSending(true);
     setError(null);
@@ -44,6 +44,7 @@ export function ReplyBox({ item, state, onSent }: { item: Item; state: AppState;
       latest.current = "";
       setText("");
       onSent();
+      if (andDone && onSentDone) await onSentDone();
     } catch {
       setError("No se pudo enviar. No se envió nada; tu texto sigue aquí.");
     } finally { setSending(false); }
@@ -61,30 +62,44 @@ export function ReplyBox({ item, state, onSent }: { item: Item; state: AppState;
   };
 
   const draftBtn = (
-    <Button variant="outline" size="xs" disabled={!state.ai.ready || drafting || sending} onClick={() => void generate()}>
+    <Button variant="ghost" size="xs" className="text-muted-foreground" disabled={!state.ai.ready || drafting || sending} onClick={() => void generate()}>
       <Sparkles />{drafting ? "Redactando…" : "Borrador con IA"}
     </Button>
   );
 
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (!isSubmitShortcut(e)) return;
+    e.preventDefault();
+    if (!body || sending) return;
+    void send(e.shiftKey && !!onSentDone);
+  };
+
   return (
     <section className="flex flex-col gap-1.5" aria-label="Responder">
-      <Textarea
-        id={REPLY_BOX_ID}
-        value={text}
-        disabled={sending}
-        onChange={(e) => setText(e.target.value)}
-        onBlur={persist}
-        onKeyDown={onSubmitShortcut(() => void send(), !!body && !sending)}
-        placeholder="Escribe tu respuesta…"
-      />
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[11.5px] text-muted-foreground">{labels.hint} · nunca se envía solo</span>
-        <span className="ml-auto flex items-center gap-1.5">
+      <div className="overflow-hidden rounded-lg border focus-within:border-ring">
+        <Textarea
+          id={REPLY_BOX_ID}
+          value={text}
+          disabled={sending}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={persist}
+          onKeyDown={onKeyDown}
+          placeholder={hasThread(item) ? "Responder en el hilo…" : "Escribe tu respuesta…"}
+          className="min-h-11 rounded-none border-0 px-3 py-2.5 shadow-none focus-visible:ring-0"
+        />
+        <div className="flex flex-wrap items-center gap-1.5 border-t px-2 py-1.5">
           {state.ai.ready ? draftBtn : <span title="Elige una IA en Ajustes">{draftBtn}</span>}
-          <Button size="xs" disabled={!body || sending || drafting} onClick={() => void send()}>
-            {sending ? "Enviando…" : labels.button}<Kbd className="ml-1">⌘↵</Kbd>
-          </Button>
-        </span>
+          <span className="ml-auto flex flex-wrap items-center gap-1.5">
+            <Button variant="outline" size="xs" disabled={!body || sending || drafting} onClick={() => void send()}>
+              {sending ? "Enviando…" : labels.button}<Kbd className="ml-1">⌘↵</Kbd>
+            </Button>
+            {onSentDone && (
+              <Button size="xs" disabled={!body || sending || drafting} onClick={() => void send(true)}>
+                {labels.button} y marcar Listo<Kbd className="ml-1">⌘⇧↵</Kbd>
+              </Button>
+            )}
+          </span>
+        </div>
       </div>
       {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
       {!error && isReanalyzing(item) && <p role="status" className="text-xs text-muted-foreground">{SENT_NOTE}</p>}

@@ -339,9 +339,17 @@ function Detail({ x, state, refresh, canReply, canDismiss, onT3, onDone, onNotMi
         {original && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={() => void openExternal(original)}>{originalLabel}<ExternalLink /></Button>}
         {canDismiss && <Button variant="ghost" size="xs" className="text-muted-foreground" onClick={onNotMine}>No es para mí…<Kbd className="ml-1">N</Kbd></Button>}
       </div>
-      {m.message ? <Conversation itemId={m.id} version={rev} /> : m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
-      {canReply && <ReplyBox item={m} state={state} onSent={() => { setRev((n) => n + 1); refresh(); }} />}
-      <span className="text-[11.5px] text-muted-foreground">↑↓ para moverte · el siguiente se abre solo al marcar Listo</span>
+      {m.message ? (
+        <Conversation itemId={m.id} version={rev} lastMessageId={m.conversation?.lastMessageId} thread={m.conversation?.ref.kind === "thread"}>
+          {canReply && <ReplyBox item={m} state={state} onSent={() => { setRev((n) => n + 1); refresh(); }} onSentDone={onDone} />}
+        </Conversation>
+      ) : (
+        <>
+          {m.excerpt && <div className="whitespace-pre-wrap text-foreground/80">{m.excerpt}</div>}
+          {canReply && <ReplyBox item={m} state={state} onSent={() => { setRev((n) => n + 1); refresh(); }} onSentDone={onDone} />}
+        </>
+      )}
+      <span className="text-[11.5px] text-muted-foreground">↑↓ para moverte · R responde · ⌘⇧↵ responde y marca Listo</span>
     </article>
   );
 }
