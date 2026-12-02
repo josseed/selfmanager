@@ -431,8 +431,8 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
               <span>· {ago(item.waitingSince)}</span>
             </>
           )}
-          {message && original && (
-            <button type="button" onClick={() => void openExternal(original)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">Abrir original<ExternalLink className="size-3" /></button>
+          {original && original.startsWith("https://") && (message || !run) && (
+            <button type="button" onClick={() => void openExternal(original)} className="ml-auto inline-flex items-center gap-1 text-info hover:underline">{message ? "Abrir original" : item.source.startsWith("T3") ? "Abrir en T3" : "Abrir original"}<ExternalLink className="size-3" /></button>
           )}
         </div>
         <h2 className="text-lg leading-snug font-semibold tracking-[-0.01em]">{item.title}</h2>
