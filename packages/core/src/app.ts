@@ -10,6 +10,7 @@ import type { CliCall } from "./ai/shared";
 import type { AgentContext, AI, AiHost } from "./ai/types";
 import { backfillUsage, recordUsage, usageFor } from "./usage";
 import { ConnectorRegistry } from "./connectors/registry";
+import { adoptOrphans, restoreTombstone, reuseId, saveTombstone } from "./accounts";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
 import type { ConnectorContext, MessageConnector } from "./connectors/types";
 import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq, SessionAiSearchReq } from "./contract";
@@ -17,7 +18,7 @@ import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
 import { dropHealth, healthOf, startOfDay } from "./monitor-health";
-import type { Account, AgentSession, Item, Message, Monitor, Place } from "./model";
+import type { Account, AgentIdentity, AgentSession, Item, Message, Monitor, Place } from "./model";
 import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
 import { addBusinessHours } from "./business-hours";
@@ -59,6 +60,24 @@ const spaceFields = (b: Body, partial: boolean) => {
   const color = str(b, "color", 32, o);
   return { name, letter, color };
 };
+
+/** Validates the agent identity of PUT-like space updates: null clears it. */
+function agentField(b: Body): AgentIdentity | null | undefined {
+  const v = (b as Record<string, unknown>).agent;
+  if (v === undefined) return undefined;
+  if (v === null) return null;
+  if (typeof v !== "object" || Array.isArray(v)) throw bad("invalid agent");
+  const o = v as Body;
+  const name = str(o, "name", 60)!.trim();
+  const avatar = o.avatarUrl;
+  if (avatar !== undefined && avatar !== null && (typeof avatar !== "string" || avatar.length > 500)) throw bad("invalid avatarUrl");
+  const avatarUrl = typeof avatar === "string" && avatar.trim() ? avatar.trim() : null;
+  if (avatarUrl && !/^https:\/\/\S+$/.test(avatarUrl)) throw bad("avatarUrl must be an https URL");
+  const sig = o.signature;
+  if (sig !== undefined && sig !== null && (typeof sig !== "string" || sig.length > 120 || /[\r\n]/.test(sig))) throw bad("invalid signature");
+  const signature = typeof sig === "string" && sig.trim() ? sig.trim() : null;
+  return { name, avatarUrl, signature, byDefault: o.byDefault === true };
+}
 
 export interface AppOptions {
   /** App data folder; the analysis project folders live inside it. Tests pass a temp dir. */
@@ -244,6 +263,22 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const followUpHours = (spaceId: string) => engine.followUpHours(spaceId);
 
   /** Everything the UI needs, scoped to the active space only. */
+  /** First name from the space's accounts; asks the connectors once (in the background) for those not known yet. */
+  const askedName = new Set<string>();
+  function ownerNameOf(spaceId: string): string | null {
+    const accounts = store.list("account").filter((a) => a.spaceId === spaceId);
+    const known = accounts.find((a) => a.meName)?.meName;
+    if (known) return known.split(/\s+/)[0] ?? null;
+    if (store.getSetting("demo") === "1") return null;
+    for (const a of accounts) {
+      const c = registry.get(a.kind);
+      if (!c?.myName || askedName.has(a.id) || a.meName === null) continue;
+      askedName.add(a.id);
+      c.myName(a).then((n) => { if (store.get("account", a.id)) store.update("account", a.id, { meName: n }); }).catch(() => {});
+    }
+    return null;
+  }
+
   async function state(): Promise<AppState> {
     const spaceId = activeSpaceId();
     const spaces = store.list("space").sort((a, b) => a.order - b.order);
@@ -290,7 +325,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     return {
       demo: store.getSetting("demo") === "1",
       needsSetup: spaces.length === 0,
-      spaces: spaces.map(({ id, name, letter, color }): SpaceView => ({ id, name, letter, color })),
+      spaces: spaces.map(({ id, name, letter, color, agent }): SpaceView => ({ id, name, letter, color, agent: agent ?? null, ownerName: ownerNameOf(id) })),
       activeSpaceId: spaceId,
       queue: buildQueue(items),
       waiting: buildWaiting(items),
@@ -565,12 +600,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (seg[0] === "spaces" && seg.length === 2) {
       const cur = store.get("space", seg[1]);
       if (!cur) throw notFound();
-      const { name, letter, color } = spaceFields(await readBody(), true);
+      const body = await readBody();
+      const { name, letter, color } = spaceFields(body, true);
+      const agent = agentField(body);
       store.update("space", cur.id, {
         ...(name !== undefined && { name }),
         ...(letter !== undefined && { letter }),
         ...(color !== undefined && { color }),
+        ...(agent !== undefined && { agent }),
       });
+      if (agent !== undefined) {
+        // The Slack agent bots of this space recognise their posts by the identity's name.
+        for (const a of store.list("account")) {
+          if (a.spaceId === cur.id && a.agentBot) store.update("account", a.id, { agentBot: { ...a.agentBot, postsAs: agent?.name ?? null } });
+        }
+      }
       return json(await state());
     }
 
@@ -782,10 +826,16 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         fields[k] = v;
       }
       for (const f of connector.info.fields) if (f.scope === "account" && !fields[f.key]?.trim()) throw bad(`missing ${f.key}`);
-      const id = `acc-${crypto.randomUUID().slice(0, 8)}`;
-      const made = await connectorCall(() => connector.connect(id, space, fields));
+      const fresh = `acc-${crypto.randomUUID().slice(0, 8)}`;
+      const made = await connectorCall(() => connector.connect(fresh, space, fields));
+      // Same workspace and user as a live or removed account: take its id so its history keeps working.
+      const { id, restored, existing } = await reuseId(store, secrets, { ...made, kind }, fresh, space);
+      const prev = existing ? store.get("account", id) : null;
       // The core owns identity and scope; the connector only fills the rest.
-      store.put("account", { ...made, id, spaceId: space, kind, error: null });
+      store.put("account", { ...made, id, spaceId: space, kind, error: null, ...(prev?.agentBot ? { agentBot: prev.agentBot } : {}), ...(prev?.meName ? { meName: prev.meName } : {}) });
+      if (restored) restoreTombstone(store, restored);
+      const account = store.get("account", id)!;
+      await adoptOrphans(store, account, connector).catch(() => 0);
       sync.tick().catch(() => {}); // pull its first messages without blocking the response
       return json(await state());
     }
@@ -811,6 +861,23 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       return json(await state());
     }
 
+    // Slack agent bot: the xoxb- token goes to the Keychain; the account keeps only the bot's ids.
+    if (seg[0] === "accounts" && seg[2] === "agent-bot" && (seg.length === 3 || (seg.length === 4 && seg[3] === "remove"))) {
+      notDemo();
+      const { account, connector } = activeAccount(seg[1]);
+      if (!connector.setAgentBot) throw bad("this account cannot have an agent bot");
+      const token = seg.length === 4 ? null : str(await readBody(), "botToken", 500)!.trim();
+      let patch: Pick<Account, "agentBot">;
+      try {
+        patch = await connector.setAgentBot(account, token);
+      } catch (e) {
+        throw bad(e instanceof Error ? e.message : "invalid bot token");
+      }
+      const postsAs = store.get("space", account.spaceId)?.agent?.name ?? null;
+      store.update("account", account.id, { agentBot: patch.agentBot ? { ...patch.agentBot, postsAs } : null });
+      return json(await state());
+    }
+
     if (seg[0] === "accounts" && seg[2] === "remove" && seg.length === 3) {
       const account = store.get("account", seg[1]);
       if (!account || account.spaceId !== activeSpaceId()) throw notFound();
@@ -826,6 +893,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
           console.error(`[accounts] disconnect failed: ${e instanceof Error ? e.message : e}`);
         }
       }
+      saveTombstone(store, account); // reconnecting the same account brings its places and monitor sources back
       const placeIds = new Set(store.list("place").filter((p) => p.accountId === account.id).map((p) => p.id));
       placeIds.forEach((id) => store.delete("place", id));
       for (const m of store.list("monitor", account.spaceId)) {
@@ -929,10 +997,14 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (seg[0] === "items" && seg.length === 4 && seg[2] === "draft" && seg[3] === "generate") {
       const item = activeItem(seg[1]);
       notDemo();
+      const as = (await readBody()).as;
+      if (as !== undefined && as !== "me" && as !== "agent") throw bad("invalid as");
+      const voice = as === "agent" ? store.get("space", item.spaceId)?.agent?.name ?? null : null;
+      if (as === "agent" && !voice) throw bad("this space has no agent identity");
       const { account } = itemMessage(item);
       const model = await needAI(item.spaceId);
       const agent = await agentContextOf(item);
-      const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name, agent));
+      const text = await connectorCall(async () => model.draft(item, await threadOf(item), account.me ?? account.name, agent, voice));
       return json(store.update("item", item.id, { draft: text }));
     }
 
@@ -948,16 +1020,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (seg[0] === "items" && seg.length === 3 && seg[2] === "reply") {
       const item = activeItem(seg[1]);
       notDemo();
-      const text = str(await readBody(), "text", 20_000)!;
+      const body = await readBody();
+      const text = str(body, "text", 20_000)!;
+      const asRaw = (body as Record<string, unknown>).as;
+      if (asRaw !== undefined && asRaw !== "me" && asRaw !== "agent") throw bad("invalid as");
       const { message, account, connector } = itemMessage(item);
       if (!connector.sendReply) throw bad("connector cannot send replies");
+      const identity = asRaw === "agent" ? store.get("space", item.spaceId)?.agent ?? null : undefined;
+      if (identity === null) throw bad("this space has no agent identity");
       // Conversation items take any number of replies (the AI re-analyses after each); the rest only one.
       if ((!item.conversation && item.repliedAt) || sending.has(item.id)) throw new HttpError(409, "already replied");
       sending.add(item.id);
       let sent: Message | void;
       try {
         // Never retried automatically: if this fails the user decides whether to click again.
-        sent = await connectorCall(() => connector.sendReply!(account, message, text));
+        sent = await connectorCall(() => connector.sendReply!(account, message, text, identity ?? undefined));
       } finally {
         sending.delete(item.id);
       }
@@ -1090,6 +1167,10 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   /** Starts the sockets of every Slack account that has an app token in the Keychain (called once at startup). */
   async function startLive() {
     if (store.getSetting("demo") === "1") return;
+    // Items of an account removed and connected again (before tombstones existed) come back to it.
+    for (const account of store.list("account")) {
+      await adoptOrphans(store, account, registry.get(account.kind)).catch((e) => console.error(`[accounts] adopt failed: ${e instanceof Error ? e.message : e}`));
+    }
     for (const account of store.list("account")) {
       if (!registry.get(account.kind)?.liveMessage) continue;
       const t = await secrets.get(appKey(account.id)).catch(() => null);

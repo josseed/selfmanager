@@ -9,6 +9,22 @@ export interface Space {
   letter: string; // shown in the sidebar
   color: string;
   order: number;
+  /** The agent identity replies can be sent as instead of you (one per space). Absent/null = none. */
+  agent?: AgentIdentity | null;
+}
+
+/**
+ * Who a reply appears from when sent "como agente". Slack with an agent bot token posts with this
+ * name and avatar; everywhere else (Slack DMs, channels without the bot, Gmail) the text is signed.
+ */
+export interface AgentIdentity {
+  name: string;
+  /** https image used as the Slack avatar. Optional. */
+  avatarUrl?: string | null;
+  /** Signature line added when the reply goes from your own account. Empty = "🤖 <name>". */
+  signature?: string | null;
+  /** The reply box starts on "agente" instead of "yo". */
+  byDefault: boolean;
 }
 
 /** One login on one connector (e.g. a Gmail account). A space can have several per kind. */
@@ -19,9 +35,17 @@ export interface Account {
   name: string; // workspace, server or email address
   /** How the user appears there (Slack user id, email, bot name), used to detect "me". */
   me?: string;
+  /** Your own name on that account ("José Pérez"), learnt once; used to suggest "Asistente de José". */
+  meName?: string | null;
   /** Slack only: team id and workspace url ("https://x.slack.com/"), used to open links in the Slack app. */
   teamId?: string;
   teamUrl?: string;
+  /**
+   * Slack only: the agent bot (xoxb- token of any app of the workspace, in the Keychain). Its posts
+   * with `postsAs` as name (the space's agent identity) count as yours; other posts of that bot
+   * (an app you also use for something else) stay third-party bot posts.
+   */
+  agentBot?: { botId: string; userId: string; name: string; postsAs?: string | null } | null;
   /** Last sync error shown in Ajustes; null when fine. */
   error?: string | null;
   /** Slack only, runtime (never stored): Socket Mode connection state, added to AppState.accounts. */

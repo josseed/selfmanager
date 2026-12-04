@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import type { Item } from "@/api";
-import { hasThread, isReanalyzing, replyLabels, selectionAfterRefresh, staysAfterReply } from "./replyBox";
+import { agentIdentityMissing, agentReplyOption, hasThread, isReanalyzing, replyLabels, selectionAfterRefresh, staysAfterReply } from "./replyBox";
 
 const it = (o: object) => o as unknown as Item;
 const msg = (id: string, threadKey: string) => ({ id, threadKey });
@@ -48,5 +48,51 @@ describe("selectionAfterRefresh", () => {
   test("empty / unknown", () => {
     expect(selectionAfterRefresh([], ["x"], null)).toBe("x");
     expect(selectionAfterRefresh(["a"], [], "a")).toBe(null);
+  });
+});
+
+describe("agentReplyOption", () => {
+  const agent = { name: "Nani", avatarUrl: null, signature: null, byDefault: true };
+  const base = {
+    activeSpaceId: "sp1",
+    spaces: [{ id: "sp1", name: "Trabajo", letter: "T", color: "#000", agent }],
+    accounts: [
+      { id: "s1", spaceId: "sp1", kind: "slack", name: "Acme" },
+      { id: "s2", spaceId: "sp1", kind: "slack", name: "Acme", agentBot: { botId: "B", userId: "U", name: "sm" } },
+      { id: "g1", spaceId: "sp1", kind: "google", name: "yo@x.com" },
+      { id: "d1", spaceId: "sp1", kind: "discord", name: "Srv" },
+    ],
+    connectors: [
+      { kind: "slack", sendsAs: "you" }, { kind: "google", sendsAs: "you" }, { kind: "discord", sendsAs: "bot" },
+    ],
+  } as unknown as Parameters<typeof agentReplyOption>[0];
+  const item = (accountId: string) => ({ spaceId: "sp1", message: { accountId } }) as unknown as Parameters<typeof agentReplyOption>[1];
+
+  test("sin identidad en el espacio no se ofrece", () => {
+    expect(agentReplyOption({ ...base, spaces: [{ ...base.spaces[0]!, agent: null }] }, item("s1"))).toBeNull();
+  });
+  test("Discord ya responde como bot: no se ofrece", () => {
+    expect(agentReplyOption(base, item("d1"))).toBeNull();
+  });
+  test("Slack con bot sale con su nombre; sin bot y correo van firmados", () => {
+    expect(agentReplyOption(base, item("s2"))!.note).toMatch(/^Sale como Nani \(bot\)/);
+    expect(agentReplyOption(base, item("s1"))!.note).toMatch(/«Enviado con Self Manager» al pie/);
+    expect(agentReplyOption(base, item("g1"))!.note).toMatch(/«Enviado con Self Manager» al final/);
+    expect(agentReplyOption(base, item("g1"))!.identity.byDefault).toBe(true);
+  });
+});
+
+describe("agentIdentityMissing", () => {
+  const st = (agent: unknown) => ({
+    activeSpaceId: "sp1",
+    spaces: [{ id: "sp1", agent }],
+    accounts: [{ id: "s1", kind: "slack" }, { id: "d1", kind: "discord" }],
+    connectors: [{ kind: "slack", sendsAs: "you" }, { kind: "discord", sendsAs: "bot" }],
+  }) as unknown as Parameters<typeof agentIdentityMissing>[0];
+  const item = (accountId: string) => ({ spaceId: "sp1", message: { accountId } }) as unknown as Parameters<typeof agentIdentityMissing>[1];
+  test("avisa solo si falta la identidad y el conector responde como tú", () => {
+    expect(agentIdentityMissing(st(null), item("s1"))).toBe(true);
+    expect(agentIdentityMissing(st({ name: "Nani" }), item("s1"))).toBe(false);
+    expect(agentIdentityMissing(st(null), item("d1"))).toBe(false);
   });
 });

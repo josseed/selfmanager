@@ -1,4 +1,5 @@
-import type { Item } from "@/api";
+import type { AgentIdentity, AppState, Item } from "@/api";
+import { signatureOf } from "@selfmanager/core/src/connectors/identity";
 
 /** Pure logic of the reply box under a conversation (Monitores) and of the composer in Ahora. */
 
@@ -48,4 +49,43 @@ export function selectionAfterRefresh(prev: string[], now: string[], selected: s
   for (let j = i + 1; j < prev.length; j++) if (now.includes(prev[j])) return prev[j];
   for (let j = i - 1; j >= 0; j--) if (now.includes(prev[j])) return prev[j];
   return now[0] ?? null;
+}
+
+/** True when the reply could go "como agente" but the item's space has no identity yet (the box shows a hint). */
+export function agentIdentityMissing(state: Pick<AppState, "spaces" | "activeSpaceId" | "accounts" | "connectors">, item: Pick<Item, "spaceId" | "message">): boolean {
+  const space = state.spaces.find((s) => s.id === (item.spaceId ?? state.activeSpaceId));
+  const m = item.message;
+  if (!space || space.agent || !m) return false;
+  const account = state.accounts.find((a) => a.id === m.accountId);
+  const connector = account && state.connectors.find((c) => c.kind === account.kind);
+  return !!connector && connector.sendsAs !== "bot";
+}
+
+export const AGENT_MISSING_HINT = "Para responder como agente, crea su identidad en Ajustes → Identidad del agente.";
+
+/** The space's agent identity offered in the reply box, with where the reply will appear from. */
+export interface AgentReplyOption {
+  identity: AgentIdentity;
+  /** One line under the switch: how "como agente" looks for this account. */
+  note: string;
+}
+
+/**
+ * Null when the item's space has no agent identity or its connector already replies as a bot (Discord).
+ * Slack with an agent bot posts with the identity's name/avatar; everything else goes from you with a footer.
+ */
+export function agentReplyOption(state: Pick<AppState, "spaces" | "activeSpaceId" | "accounts" | "connectors">, item: Pick<Item, "spaceId" | "message">): AgentReplyOption | null {
+  const space = state.spaces.find((s) => s.id === (item.spaceId ?? state.activeSpaceId));
+  const identity = space?.agent ?? null;
+  const m = item.message;
+  if (!identity || !m) return null;
+  const account = state.accounts.find((a) => a.id === m.accountId);
+  const connector = account && state.connectors.find((c) => c.kind === account.kind);
+  if (!account || !connector || connector.sendsAs === "bot") return null;
+  const sig = signatureOf(identity);
+  if (account.kind === "slack" && account.agentBot) {
+    return { identity, note: `Sale como ${identity.name} (bot). En DMs y canales sin el bot va desde tu cuenta con la nota «${identity.signature?.trim() || `Enviado con @${account.agentBot.name}`}».` };
+  }
+  if (account.kind === "slack") return { identity, note: `Desde tu cuenta, con la nota «${sig}» al pie. Agrega el bot del agente en Ajustes para que salga con su nombre.` };
+  return { identity, note: `Desde tu cuenta, con «${sig}» al final.` };
 }

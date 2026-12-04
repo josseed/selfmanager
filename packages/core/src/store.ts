@@ -94,6 +94,11 @@ export class Store {
     this.db.query(`INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2`).run(key, value);
   }
 
+  /** Keys of the settings that start with `prefix` (literal match). */
+  settingKeys(prefix: string): string[] {
+    return (this.db.query(`SELECT key FROM settings WHERE substr(key, 1, length(?1)) = ?1`).all(prefix) as { key: string }[]).map((r) => r.key);
+  }
+
   /** Deletes every setting whose key starts with `prefix` (literal match). */
   deleteSettings(prefix: string) {
     this.db.query(`DELETE FROM settings WHERE substr(key, 1, length(?1)) = ?1`).run(prefix);

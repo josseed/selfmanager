@@ -6,7 +6,8 @@ import { tomorrowAt9, type AhoraTab, type QueueCtl } from "@/lib/queue";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
-import { SENT_NOTE_SHORT, isReanalyzing, staysAfterReply } from "@/lib/replyBox";
+import { AGENT_MISSING_HINT, SENT_NOTE_SHORT, agentIdentityMissing, agentReplyOption, isReanalyzing, staysAfterReply } from "@/lib/replyBox";
+import { ReplyAs, type ReplyAsValue } from "@/components/ReplyAs";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { PageHeader } from "@/components/PageHeader";
@@ -374,7 +375,10 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
   const account = message ? state.accounts.find((a) => a.id === message.accountId) : undefined;
   const connector = account ? state.connectors.find((c) => c.kind === account.kind) : undefined;
   const asBot = connector?.sendsAs === "bot";
-  const destination = `${item.source}${asBot ? " como el bot" : ""}`;
+  const agentOpt = agentReplyOption(state, item);
+  const [as, setAs] = useState<ReplyAsValue>(agentOpt?.identity.byDefault ? "agent" : "me");
+  const sendAs: ReplyAsValue = agentOpt ? as : "me";
+  const destination = `${item.source}${asBot ? " como el bot" : sendAs === "agent" && agentOpt ? ` como ${agentOpt.identity.name}` : ""}`;
   const original = message?.url || item.url;
   const f = item.origin === "outgoing" ? item.followUp ?? null : null;
   const text = draft.trim();
@@ -383,7 +387,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
     setDrafting(true);
     setError(null);
     try {
-      const it = await api.generateDraft(item.id);
+      const it = await api.generateDraft(item.id, sendAs);
       const next = it.draft ?? "";
       saved.current = next; // the core already stored it
       setDraft(next);
@@ -395,7 +399,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
     setSending(true);
     setError(null);
     try {
-      await api.reply(item.id, text);
+      await api.reply(item.id, text, sendAs);
       setSendOpen(false);
       if (staysAfterReply(item)) {
         // A conversation stays: the box clears and the AI analyses it again (it moves by itself).
@@ -467,6 +471,15 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
             {asBot && (
               <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>
             )}
+            {message && !agentOpt && agentIdentityMissing(state, item) && (
+              <span className="text-[11px] text-muted-foreground">{AGENT_MISSING_HINT}</span>
+            )}
+            {message && agentOpt && (
+              <span className="flex flex-wrap items-center gap-2">
+                <ReplyAs option={agentOpt} value={sendAs} onChange={setAs} disabled={sending} />
+                {sendAs === "agent" && <span className="text-[11px] text-muted-foreground">{agentOpt.note}</span>}
+              </span>
+            )}
           </div>
         )}
         {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
@@ -485,6 +498,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
                   <DialogDescription>No se envía nada hasta que pulses Enviar.</DialogDescription>
                 </DialogHeader>
                 {asBot && <p className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Aparecerá como el bot, no como tú.</p>}
+                {!asBot && sendAs === "agent" && agentOpt && <p className="text-xs text-muted-foreground">{agentOpt.note}</p>}
                 <div className="max-h-60 overflow-y-auto rounded-md border bg-background/60 p-2 whitespace-pre-wrap">{text}</div>
                 <DialogFooter>
                   <Button variant="outline" onClick={() => setSendOpen(false)}>Cancelar</Button>

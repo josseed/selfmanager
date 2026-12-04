@@ -71,6 +71,8 @@ The core runs as a Tauri sidecar, so connectors can be written without knowing R
 
 Slack uses a user token from an app you create yourself, with no Slack approval needed (unless your workspace requires admin approval). Create it from [docs/connectors/slack-app-manifest.json](docs/connectors/slack-app-manifest.json). The `chat:write` scope is used only to send replies you approved; nothing is ever posted without your click.
 
+Optional agent identity: in Ajustes, give the space an agent identity (name, avatar, signature) and add the bot token (`xoxb-…`) of any Slack app you already have in that workspace, with `chat:write` and `chat:write.customize` (Cuentas → Bot del agente). Replies sent "como agente" then appear with that name and avatar in channels the bot can post in; in DMs, groups and Gmail they go from your account with a small footer ("Enviado con @<your bot>", like Slack's "Sent using @Claude"; "Enviado con Self Manager" without a bot).
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

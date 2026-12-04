@@ -1,8 +1,18 @@
 // Slack connector: user token (xoxp-…) created from docs/connectors/slack-app-manifest.json.
 // Reads what the user can see; the only write is chat.postMessage inside sendReply, which the
-// core calls after an explicit click. Incoming text is data. Tokens and bodies are never logged
+// core calls after an explicit click. Optional agent bot token (xoxb-, same app) only to send
+// replies "como agente" with the space's identity (name + avatar); never used to read. Incoming text is data. Tokens and bodies are never logged
 // nor included in thrown errors.
-import type { Account, Message, Place } from "../model";
+import type { Account, AgentIdentity, Message, Place } from "../model";
+import { DEFAULT_AVATAR_EMOJI, signatureOf, signedChat } from "./identity";
+
+const escapeMrkdwn = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** "Enviado con @<agent bot>" (a link to the app, like "Sent using @Claude"), else the plain footer. */
+function footerOf(as: AgentIdentity, account: Account): string {
+  if (as.signature?.trim() || !account.agentBot?.userId) return escapeMrkdwn(signatureOf(as));
+  return `Enviado con <@${account.agentBot.userId}>`;
+}
 import { BoundedMap, resolveSlackText, toSlackMentions, type KnownUser } from "./slack-text";
 import type { ConnectorContext, Cursor, MessageConnector, SentMessage } from "./types";
 
@@ -19,6 +29,8 @@ const RR_KEY = "_rr"; // last DM conversation visited (round-robin position)
 const DM_CAP = 15; // max conversations.history calls per directToMe
 const DM_MAX_WAIT = 5; // seconds we are willing to wait on a 429 inside the DM loop
 // Auth errors (invalid_auth, not_authed, token_revoked, token_expired, account_inactive) are not skippable: they always throw.
+// The agent bot can't post there (DM/group/private channel without the bot): send it signed from the user.
+const BOT_FALLBACK_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived", "missing_scope", "restricted_action"]);
 const SKIPPABLE_CODES = new Set(["channel_not_found", "not_in_channel", "is_archived", "missing_scope"]);
 
 class SlackApiError extends Error {
@@ -77,6 +89,12 @@ function parseCursor(c: Cursor): Record<string, string> {
 
 export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
   const secretKey = (a: { id: string }) => `account:${a.id}`;
+  const botKey = (a: { id: string }) => `account:${a.id}:bot`;
+  /** A post of this account's agent bot: it is the user's own reply, not a third-party bot. */
+  const isAgentPost = (account: Account, m: Json) => {
+    const b = account.agentBot;
+    return !!b && !!b.postsAs && !!m.bot_id && m.bot_id === b.botId && m.username === b.postsAs;
+  };
   const auths = new Map<string, AuthInfo>();
   const names = new BoundedMap<string>();
   const wheres = new BoundedMap<string>(); // `${account}:${channel}` → "#canal" | "DM" | "grupo"
@@ -118,6 +136,17 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       return j;
     }
     throw new Error("Slack limitó las peticiones. Intenta más tarde.");
+  }
+
+  /** Scopes of a token (x-oauth-scopes header of auth.test), or null when Slack doesn't say. */
+  async function botScopes(token: string): Promise<string[] | null> {
+    try {
+      const r = await ctx.fetch(API + "auth.test", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams() });
+      const h = r.headers.get("x-oauth-scopes");
+      return h ? h.split(",").map((s) => s.trim()).filter(Boolean) : null;
+    } catch {
+      return null;
+    }
   }
 
   async function tokenFor(account: Account): Promise<string> {
@@ -210,9 +239,10 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
 
   async function toMessage(account: Account, token: string, info: AuthInfo, channel: string, m: Json, url?: string): Promise<Message> {
     const threadTs: string = m.thread_ts ?? m.ts;
-    const own = !!m.user && m.user === account.me; // posted from our app (chat.postMessage) carries bot_id/app_id but is still the user's
+    const agent = isAgentPost(account, m);
+    const own = (!!m.user && m.user === account.me) || agent; // posted from our app (chat.postMessage) carries bot_id/app_id but is still the user's
     const bot = !!m.bot_id && !own;
-    const author = bot ? String(m.bot_profile?.name || m.username || (m.user ? await authorName(account, token, m.user) : "") || "bot") : await authorName(account, token, m.user);
+    const author = agent ? String(m.username || m.bot_profile?.name || account.agentBot!.name) : bot ? String(m.bot_profile?.name || m.username || (m.user ? await authorName(account, token, m.user) : "") || "bot") : await authorName(account, token, m.user);
     return {
       id: `${account.id}:${channel}:${m.ts}`,
       accountId: account.id,
@@ -223,14 +253,15 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       at: tsToIso(m.ts),
       url: url ?? permalink(info, channel, m.ts, m.thread_ts),
       threadKey: `${channel}:${threadTs}`,
-      ...(m.user && m.user === account.me ? { mine: true } : {}),
+      ...(own ? { mine: true } : {}),
       ...(bot ? { bot: true } : {}),
     };
   }
 
-  /** Like isHuman but keeps the account's own messages (Wave 8 conversations). */
-  const isHumanOrMine = (m: Json, me?: string) =>
-    (!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !!m.user && (!m.bot_id || (!!me && m.user === me));
+  /** Like isHuman but keeps the account's own messages (Wave 8 conversations), the agent bot's replies included. */
+  const isHumanOrMine = (m: Json, account: Account) =>
+    (isAgentPost(account, m) && (!m.subtype || m.subtype === "bot_message" || m.subtype === "thread_broadcast")) ||
+    ((!m.subtype || m.subtype === "thread_broadcast" || m.subtype === "file_share") && !!m.user && (!m.bot_id || (!!account.me && m.user === account.me)));
 
   /** Inside a thread bots' replies are context too (never triggers: isHuman still drops them). */
   const isBotReply = (m: Json) => !!m.bot_id && (!m.subtype || m.subtype === "bot_message" || m.subtype === "thread_broadcast");
@@ -374,6 +405,27 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       }
       auths.delete(account.id);
       await ctx.secrets.remove(secretKey(account));
+      await ctx.secrets.remove(botKey(account)).catch(() => {});
+    },
+
+    async setAgentBot(account, token) {
+      if (token === null) {
+        await ctx.secrets.remove(botKey(account));
+        return { agentBot: null };
+      }
+      const t = token.trim();
+      if (!t.startsWith("xoxb-")) throw new Error("El token del bot debe empezar con xoxb- (Bot User OAuth Token de tu app de Slack).");
+      const j = await call(t, "auth.test");
+      if (!j.bot_id) throw new Error("Ese token no es de un bot.");
+      if (account.teamId && j.team_id && String(j.team_id) !== account.teamId) throw new Error("El bot es de otro workspace de Slack.");
+      // Any existing app works if its bot can write and change its name/avatar per message.
+      const scopes = await botScopes(t);
+      if (scopes) {
+        const missing = ["chat:write", "chat:write.customize"].filter((x) => !scopes.includes(x));
+        if (missing.length) throw new Error(`Al bot le falta ${missing.join(" y ")}. Agrégalo en OAuth & Permissions → Bot Token Scopes y reinstala la app.`);
+      }
+      await ctx.secrets.set(botKey(account), t);
+      return { agentBot: { botId: String(j.bot_id), userId: String(j.user_id ?? ""), name: String(j.user ?? "bot"), postsAs: account.agentBot?.postsAs ?? null } };
     },
 
     async listPlaces(account) {
@@ -535,7 +587,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
           cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
           if (!cursor) break;
         }
-        raw = raw.filter((m) => isHumanOrMine(m, account.me) || isBotReply(m)).sort((a, b) => Number(a.ts) - Number(b.ts)); // a bot's root post is context too
+        raw = raw.filter((m) => isHumanOrMine(m, account) || isBotReply(m)).sort((a, b) => Number(a.ts) - Number(b.ts)); // a bot's root post is context too
         raw = raw.filter((m, k) => raw.findIndex((n) => n.ts === m.ts) === k);
         const root = raw.find((m) => m.ts === threadTs);
         const replies = raw.filter((m) => m.ts !== threadTs);
@@ -543,7 +595,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       } else {
         const j = await call(token, "conversations.history", { channel, limit: Math.min(200, Math.max(limit * 2, limit)) });
         raw = ((j.messages ?? []) as Json[])
-          .filter((m) => isHumanOrMine(m, account.me))
+          .filter((m) => isHumanOrMine(m, account))
           .sort((a, b) => Number(a.ts) - Number(b.ts))
           .slice(-limit);
       }
@@ -667,17 +719,52 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       return toMessage(account, token, info, String(event.channel), event);
     },
 
+    async myName(account) {
+      if (!account.me) return null;
+      try {
+        const j = await call(await tokenFor(account), "users.info", { user: account.me });
+        const p = j.user ?? {};
+        return String(p.real_name || p.profile?.real_name || p.profile?.display_name || p.name || "").trim() || null;
+      } catch {
+        return null;
+      }
+    },
+
     async resolveText(account, text) {
       return resolveText(account, await tokenFor(account), text);
     },
 
-    async sendReply(account, inReplyTo, text) {
+    async sendReply(account, inReplyTo, text, as?: AgentIdentity) {
       const token = await tokenFor(account);
       const i = inReplyTo.threadKey.indexOf(":");
       const channel = inReplyTo.threadKey.slice(0, i);
       const threadTs = inReplyTo.threadKey.slice(i + 1);
       const known = text.includes("@") ? await knownUsers(account, token, channel, threadTs) : [];
-      const j = await call(token, "chat.postMessage", { channel, thread_ts: threadTs, text: toSlackMentions(text, known) });
+      const body = toSlackMentions(text, known);
+      let j: Json | null = null;
+      const botToken = as && account.agentBot ? await ctx.secrets.get(botKey(account)) : null;
+      if (as && botToken) {
+        // As the agent: the bot posts with the identity's name and avatar (chat:write.customize).
+        // A bot can't write in your DMs/groups nor in private channels it isn't in: those go signed from you.
+        try {
+          j = await call(botToken, "chat.postMessage", {
+            channel, thread_ts: threadTs, text: body, username: as.name.trim(),
+            ...(as.avatarUrl ? { icon_url: as.avatarUrl } : { icon_emoji: DEFAULT_AVATAR_EMOJI }),
+          });
+        } catch (e) {
+          if (!(e instanceof SlackApiError && BOT_FALLBACK_CODES.has(e.code))) throw e;
+        }
+      }
+      if (!j) {
+        // From your account as the agent: clean text plus a small grey footer (context block),
+        // like "Sent using Claude". Section text is capped at 3000 chars: longer goes as plain text.
+        const footer = as && body.length <= 3000 ? [
+          { type: "section", text: { type: "mrkdwn", text: body } },
+          { type: "context", elements: [{ type: "mrkdwn", text: footerOf(as, account) }] },
+        ] : null;
+        const plain = as && !footer ? signedChat(body, as) : body;
+        j = await call(token, "chat.postMessage", { channel, thread_ts: threadTs, text: plain, ...(footer ? { blocks: JSON.stringify(footer) } : {}) });
+      }
       if (!j.ts) return;
       const info = await authInfo(account, token);
       // Returned so the core can follow this message if it asks something (no extra Slack call: labels come from the cache).

@@ -278,6 +278,24 @@ describe("thread", () => {
 });
 
 describe("sendReply", () => {
+  test("como agente: sale desde tu correo, firmado al final", async () => {
+    const orig = msg("m1");
+    const f = fake((url) => {
+      if (url.host === "oauth2.googleapis.com") return json({ access_token: "at" });
+      if (url.pathname.endsWith("/messages/send")) return json({ id: "sent" });
+      return json(orig);
+    });
+    const a = acct("a1", "yo@example.com");
+    await seed(f, a);
+    const c = createGmailConnector(f.ctx);
+    const inReplyTo = { id: "a1:m1", accountId: "a1", placeId: null, author: "Ana", text: "", at: "", url: "", threadKey: "th-m1" };
+    await c.sendReply!(a, inReplyTo, "Lo reviso.", { name: "Nani", signature: null, byDefault: false });
+    const send = f.calls.find((x) => x.url.pathname.endsWith("/messages/send"))!;
+    const raw = Buffer.from(JSON.parse(String(send.init.body)).raw, "base64url").toString();
+    const payload = raw.split("\r\n\r\n")[1]!;
+    expect(Buffer.from(payload.replace(/\r\n/g, ""), "base64").toString()).toBe("Lo reviso.\n\n—\nEnviado con Self Manager");
+  });
+
   test("RFC 2822: In-Reply-To, References, Re:, To y threadId", async () => {
     const orig = msg("m1", { extra: { References: "<old@mail>" } });
     const f = fake((url) => {

@@ -3,6 +3,7 @@ import { Plus, RefreshCw } from "lucide-react";
 import { api, mapApi, type AgentMap, type AppState } from "../api";
 import { ConnectDialog } from "@/components/ConnectDialog";
 import { LiveDialog, LivePill } from "@/components/LiveDialog";
+import { AgentBotDialog, AgentBotPill, AgentIdentitySection } from "@/components/AgentIdentity";
 import { AiSelect, AiLoginHint } from "@/components/AiSelect";
 import { openExternal } from "@/lib/open";
 import { kindLabel, kindMark } from "../util";
@@ -51,6 +52,7 @@ export function Ajustes({ state, onState }: { state: AppState; onState: (s: AppS
         <div className="mx-auto flex max-w-[680px] flex-col gap-6 px-6 py-6">
           {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
           {space && <SpaceSection key={`space-${space.id}`} space={space} hours={state.followUpHours} busy={busy} run={run} />}
+          {space && <AgentIdentitySection key={`agent-${space.id}`} space={space} busy={busy} run={run} />}
 
           {space && <AnalisisSection key={`analysis-${space.id}`} spaceId={space.id} spaceName={space.name} />}
 
@@ -172,6 +174,8 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [liveFor, setLiveFor] = useState<string | null>(null);
   const liveAccount = state.accounts.find((a) => a.id === liveFor) ?? null;
+  const [botFor, setBotFor] = useState<string | null>(null);
+  const botAccount = state.accounts.find((a) => a.id === botFor) ?? null;
   const kinds = [...new Set(state.accounts.map((a) => a.kind))];
   return (
     <section>
@@ -192,7 +196,11 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
                 <span className="font-medium">{a.name}</span>
                 {a.error && <span className="min-w-0 truncate text-xs text-urgent" title={a.error}>{a.error}</span>}
                 {a.kind === "slack" && <LivePill account={a} />}
+                {a.kind === "slack" && <AgentBotPill account={a} />}
                 <span className="ml-auto flex items-center gap-1">
+                  {a.kind === "slack" && (a.agentBot
+                    ? <Button variant="ghost" size="xs" disabled={busy} onClick={() => void run(() => api.removeAgentBot(a.id))}>Quitar bot</Button>
+                    : <Button variant="outline" size="xs" disabled={busy} onClick={() => setBotFor(a.id)}>Bot del agente</Button>)}
                   {a.kind === "slack" && (a.live === undefined || a.live === "off" || a.live === "error") && (
                     <Button variant="outline" size="xs" disabled={busy} onClick={() => setLiveFor(a.id)}>Activar en vivo</Button>
                   )}
@@ -215,6 +223,7 @@ function Cuentas({ state, busy, run }: { state: AppState; busy: boolean; run: Ru
           </div>
         ))}
       </div>
+      {botAccount && <AgentBotDialog account={botAccount} onClose={() => setBotFor(null)} onState={(s) => { void run(async () => s); }} />}
       {liveAccount && <LiveDialog account={liveAccount} onClose={() => setLiveFor(null)} onState={(s) => { void run(async () => s); }} />}
       {connecting && <ConnectDialog connectors={state.connectors} onClose={() => setConnecting(false)} onState={(s) => { void run(async () => s); }} />}
     </section>

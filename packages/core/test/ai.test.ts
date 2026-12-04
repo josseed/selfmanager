@@ -69,6 +69,16 @@ describe("Claude Code backend", () => {
     expect(f.calls[0].timeoutMs).toBe(120_000);
   });
 
+  test("draft with the agent's voice: tells the model who writes; without it, no voice block", async () => {
+    const f = fakeRunner(() => ok({ stdout: claudeJson({ result: "Le aviso." }) }));
+    const ai = createAI(createClaudeBackend({ account: "/h/.claude-work", runner: f.runner, binary: () => "/b/claude", home: HOME }));
+    await ai.draft(item, [msg("m1")], "yo", null, "Nani <x>");
+    await ai.draft(item, [msg("m1")], "yo");
+    expect(f.calls[0].stdin).toContain('<voz_agente nombre="Nani &lt;x&gt;"/>');
+    expect(f.calls[0].stdin).toContain("asistente del usuario");
+    expect(f.calls[1].stdin).not.toContain("voz_agente");
+  });
+
   test("the default ~/.claude folder leaves CLAUDE_CONFIG_DIR unset; trailing slash is dropped", () => {
     expect(accountEnv("claude", "/h/.claude", "/h")).toEqual({});
     expect(accountEnv("claude", "/h/.claude-x/", "/h")).toEqual({ CLAUDE_CONFIG_DIR: "/h/.claude-x" });

@@ -40,10 +40,14 @@ const server = Bun.serve({
   port: Number(process.env.SM_PORT ?? 0),
   fetch: app.fetch,
 });
-app.sync.start();
-void app.startLive(); // Slack Socket Mode for accounts with an app token
-
+// Ready first: the sync and live start read the Keychain, which blocks while macOS asks for
+// permission (a new build); the UI must be able to connect meanwhile.
 console.log(`SM_READY ${server.port} ${token}`);
+
+setTimeout(() => {
+  app.sync.start();
+  void app.startLive(); // Slack Socket Mode for accounts with an app token
+}, 0);
 
 const stop = () => {
   app.sync.stop();

@@ -42,6 +42,13 @@ export function App() {
     }
   }, []);
 
+  // While the core can't be reached (still starting, or blocked by a macOS prompt) keep retrying.
+  useEffect(() => {
+    if (!error) return;
+    const t = setInterval(() => void refresh(), 3000);
+    return () => clearInterval(t);
+  }, [error, refresh]);
+
   useEffect(() => {
     alive.current = true;
     void refresh();
