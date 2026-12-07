@@ -931,6 +931,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         const b = await readBody().catch(() => ({}) as Body);
         const failureId = b.failureId === undefined || b.failureId === null ? undefined : str(b, "failureId", 400);
         if (failureId && !engine.failures(mon).some((f) => f.id === failureId)) throw notFound();
+        await host?.providers(true).catch(() => undefined); // just switched account? don't trust the 60 s detection cache
         await engine.retryFailures(mon, failureId);
         return json(await state());
       }

@@ -484,7 +484,7 @@ export class ConversationEngine {
     const ai = await this.o.ai(account.spaceId);
     if (!ai) {
       this.errors.set(account.spaceId, "No hay una IA lista para analizar las conversaciones");
-      return this.fail(batch, "analysis", "No hay una IA lista para analizar");
+      return this.fail(batch, "analysis", "No hay una IA lista para analizar (revisa la cuenta de Claude en Ajustes)");
     }
 
     const contexts = new Map<string, Message[]>();
