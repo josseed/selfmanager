@@ -670,6 +670,112 @@ describe("slack connector", () => {
     expect(s.reqs.filter((r) => r.method === "conversations.replies")).toHaveLength(1);
   });
 
+  describe("agente", () => {
+    const BOT = "xoxb-2222-bot-secret-8888";
+    const agent = { name: "Nani", avatarUrl: "https://x.test/a.png", signature: null, byDefault: false };
+    const withBot: Account = { ...account, teamId: "T1", agentBot: { botId: "BAG", userId: "UBOT", name: "selfmanager", postsAs: "Nani" } };
+    const msg = { id: "acc1:C1:1700000003.000000", accountId: "acc1", placeId: "acc1:C1", author: "bob", text: "", at: "", url: "", threadKey: "C1:1700000001.000000" };
+
+    test("setAgentBot valida xoxb- con auth.test, exige mismo workspace y guarda en el llavero", async () => {
+      const s = setup({ "auth.test": (_p) => ({ ok: true, team_id: "T1", user_id: "UBOT", user: "selfmanager", bot_id: "BAG", url: "https://acme.slack.com/" }) });
+      await expect(s.slack.setAgentBot!(withBot, "xoxp-nope")).rejects.toThrow(/xoxb-/);
+      expect(await s.slack.setAgentBot!(withBot, BOT)).toEqual({ agentBot: { botId: "BAG", userId: "UBOT", name: "selfmanager", postsAs: "Nani" } });
+      expect(s.store.get("account:acc1:bot")).toBe(BOT);
+      expect(await s.slack.setAgentBot!(withBot, null)).toEqual({ agentBot: null });
+      expect(s.store.has("account:acc1:bot")).toBe(false);
+      const other = setup({ "auth.test": () => ({ ok: true, team_id: "T2", bot_id: "BAG" }) });
+      await expect(other.slack.setAgentBot!(withBot, BOT)).rejects.toThrow(/otro workspace/);
+      expect(other.store.size).toBe(0);
+    });
+
+    test("setAgentBot acepta el bot de cualquier app pero exige chat:write.customize", async () => {
+      const s = setup({
+        "auth.test": () => new Response(JSON.stringify({ ok: true, team_id: "T1", bot_id: "BX", user_id: "UX", user: "deploybot" }), { headers: { "x-oauth-scopes": "chat:write,commands" } }),
+      });
+      await expect(s.slack.setAgentBot!(withBot, BOT)).rejects.toThrow(/chat:write.customize/);
+      expect(s.store.size).toBe(0);
+    });
+
+    test("con bot: publica con el token del bot, nombre y avatar de la identidad, sin firma", async () => {
+      const s = setup({ "chat.postMessage": () => ({ ok: true, ts: "1.1" }) });
+      withToken(s);
+      s.store.set("account:acc1:bot", BOT);
+      const sent = await s.slack.sendReply!(withBot, msg, "listo", agent);
+      const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+      expect(post).toHaveLength(1);
+      expect(post[0].auth).toBe(`Bearer ${BOT}`);
+      expect(post[0].params).toEqual({ channel: "C1", thread_ts: "1700000001.000000", text: "listo", username: "Nani", icon_url: "https://x.test/a.png" });
+      expect(sent && sent.text).toBe("listo");
+    });
+
+    test("el bot no puede escribir ahí (DM): sale desde tu cuenta con la firma", async () => {
+      const s = setup({ "chat.postMessage": (_p, n) => (n === 1 ? { ok: false, error: "channel_not_found" } : { ok: true, ts: "1.1" }) });
+      withToken(s);
+      s.store.set("account:acc1:bot", BOT);
+      const sent = await s.slack.sendReply!(withBot, msg, "listo", { ...agent, avatarUrl: null });
+      const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+      expect(post.map((r) => r.auth)).toEqual([`Bearer ${BOT}`, `Bearer ${TOKEN}`]);
+      expect(post[0].params.icon_emoji).toBe(":robot_face:");
+      const { blocks, ...rest } = post[1].params;
+      expect(rest).toEqual({ channel: "C1", thread_ts: "1700000001.000000", text: "listo" });
+      expect(JSON.parse(blocks)).toEqual([
+        { type: "section", text: { type: "mrkdwn", text: "listo" } },
+        { type: "context", elements: [{ type: "mrkdwn", text: "Enviado con <@UBOT>" }] },
+      ]);
+      expect(sent && sent.text).toBe("listo");
+    });
+
+    test("otros errores del bot no caen al token del usuario", async () => {
+      const s = setup({ "chat.postMessage": () => ({ ok: false, error: "msg_too_long" }) });
+      withToken(s);
+      s.store.set("account:acc1:bot", BOT);
+      await expect(s.slack.sendReply!(withBot, msg, "x", agent)).rejects.toThrow(/demasiado largo/);
+      expect(s.reqs.filter((r) => r.method === "chat.postMessage")).toHaveLength(1);
+    });
+
+    test("sin bot: firma personalizada desde tu cuenta", async () => {
+      const s = setup({ "chat.postMessage": () => ({ ok: true, ts: "1.1" }) });
+      withToken(s);
+      await s.slack.sendReply!(account, msg, "listo", { ...agent, signature: "Nani · agente de J" });
+      const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+      expect(post).toHaveLength(1);
+      expect(post[0].auth).toBe(`Bearer ${TOKEN}`);
+      expect(post[0].params.text).toBe("listo");
+      expect(JSON.parse(post[0].params.blocks)[1].elements[0].text).toBe("Nani · agente de J");
+    });
+
+    test("texto muy largo para un bloque: va plano con la nota al final", async () => {
+      const s = setup({ "chat.postMessage": () => ({ ok: true, ts: "1.1" }) });
+      withToken(s);
+      const long = "a".repeat(3001);
+      await s.slack.sendReply!(account, msg, long, agent);
+      const post = s.reqs.filter((r) => r.method === "chat.postMessage");
+      expect(post[0].params.blocks).toBeUndefined();
+      expect(post[0].params.text).toBe(`${long}\n\n_Enviado con Self Manager_`);
+    });
+
+    test("lo que publicó el bot del agente cuenta como tuyo en la conversación", async () => {
+      const s = setup({
+        "conversations.replies": () => ({
+          ok: true,
+          messages: [
+            { ts: "100.000001", user: "UALICE", text: "pregunta", thread_ts: "100.000001" },
+            { ts: "100.000002", bot_id: "BAG", subtype: "bot_message", username: "Nani", text: "respuesta del agente", thread_ts: "100.000001" },
+            { ts: "100.000003", bot_id: "BAG", subtype: "bot_message", bot_profile: { name: "deploybot" }, text: "otro uso de la misma app", thread_ts: "100.000001" },
+          ],
+        }),
+      });
+      withToken(s);
+      const ref = { accountId: "acc1", key: "acc1:C1:100.000001", kind: "thread" as const, threadKey: "C1:100.000001", placeId: "acc1:C1" };
+      const out = await s.slack.conversation!(withBot, ref, 20);
+      expect(out.map((x) => [x.text, x.author, !!x.mine, !!x.bot])).toEqual([
+        ["pregunta", expect.any(String), false, false],
+        ["respuesta del agente", "Nani", true, false],
+        ["otro uso de la misma app", "deploybot", false, true],
+      ]);
+    });
+  });
+
   test("429: espera Retry-After una vez y reintenta", async () => {
     const s = setup({
       "users.conversations": (_p, n) =>

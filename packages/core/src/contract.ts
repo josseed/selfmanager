@@ -2,7 +2,7 @@
 // main.ts; the UI calls them through apps/desktop/src/api.ts. Every route except /health
 // needs `Authorization: Bearer <token>`. Everything is scoped to the active space: the core
 // never returns items, sessions or projects that belong to another space.
-import type { Account, AgentProject, AgentSession, Correction, Item, Message, Monitor } from "./model";
+import type { Account, AgentIdentity, AgentProject, AgentSession, Correction, Item, Message, Monitor } from "./model";
 import type { Detection } from "./agents/types";
 import type { ConnectorInfo } from "./connectors/types";
 import type { QueueEntry } from "./queue";
@@ -12,6 +12,10 @@ export interface SpaceView {
   name: string;
   letter: string;
   color: string;
+  /** The space's agent identity (replies "como agente"); null when not set. */
+  agent: AgentIdentity | null;
+  /** Your first name as your accounts of this space know it ("José"), to suggest "Asistente de José"; null if unknown. */
+  ownerName: string | null;
 }
 
 export interface MonitorView extends Monitor {
@@ -149,8 +153,15 @@ export interface SwitchSpaceReq { id: string }
 /** POST /spaces — create a space (also the "Primer inicio" step). Becomes active. */
 export interface CreateSpaceReq { name: string; letter: string; color: string }
 
-/** POST /spaces/:id — rename / recolor. */
-export type UpdateSpaceReq = Partial<CreateSpaceReq>;
+/** POST /spaces/:id — rename / recolor; `agent` sets (or with null clears) the agent identity. */
+export type UpdateSpaceReq = Partial<CreateSpaceReq> & { agent?: AgentIdentity | null };
+
+/**
+ * POST /accounts/:id/agent-bot { botToken } — Slack: the agent bot (xoxb-, same app, scopes
+ * chat:write + chat:write.customize [+ chat:write.public]). Validated with auth.test, stored in the
+ * Keychain; the account gains `agentBot`. POST /accounts/:id/agent-bot/remove forgets it. Returns AppState.
+ */
+export interface AgentBotReq { botToken: string }
 
 /** POST /demo — load demo data (only when needsSetup). */
 export type DemoReq = Record<string, never>;
@@ -277,7 +288,10 @@ export interface AiProviderView {
 export interface AiChoiceReq { scope: "app" | "space"; choice: AiChoice | null }
 
 /** POST /items/:id/draft/generate — ask Claude for a draft; returns the Item with `draft` set. */
-export type GenerateDraftReq = Record<string, never>;
+export interface GenerateDraftReq {
+  /** "agent": written as the space's agent identity (its assistant, not you). 400 if the space has none. Default "me". */
+  as?: "me" | "agent";
+}
 
 /**
  * POST /items/:id/reply — THE ONLY route that sends a message to Slack/Discord/Gmail.
@@ -290,7 +304,15 @@ export type GenerateDraftReq = Record<string, never>;
  * - Other items: sets repliedAt and marks the item done; a second reply is a 409.
  * Returns the Item.
  */
-export interface ReplyReq { text: string }
+export interface ReplyReq {
+  text: string;
+  /**
+   * "agent": send as the space's agent identity (400 if the space has none). Slack with an agent
+   * bot posts with its name/avatar; where the bot can't (DMs, groups, channels without it) and in
+   * Gmail it goes from you with a footer ("Enviado con @bot / Self Manager"). Discord already sends as its bot. Default "me".
+   */
+  as?: "me" | "agent";
+}
 
 /** POST /items/:id/agent/prompt — Claude writes the "Enviar a T3" instruction; returns { prompt }. */
 export type AgentPromptReq = Record<string, never>;

@@ -1,4 +1,4 @@
-import type { Account, ConvRef, Message, Place } from "../model";
+import type { Account, AgentIdentity, ConvRef, Message, Place } from "../model";
 
 /**
  * Thrown by `thread()`/`conversation()` when the conversation no longer exists at the source (its message was
@@ -90,14 +90,25 @@ export interface MessageConnector {
    * Optional: without it the engine falls back to `thread(lastMessage)`.
    */
   conversation?(account: Account, ref: ConvRef, limit: number): Promise<Message[]>;
+  /** Your own full name on the account (Slack real_name), or null. Read-only, best effort. Optional. */
+  myName?(account: Account): Promise<string | null>;
   /** Turns the connector's raw markup (mentions, links) into readable text. Never throws. Optional. */
   resolveText?(account: Account, text: string): Promise<string>;
   /** Team id and url of the account's workspace (Slack). Optional; used to open links in the native app. */
   workspace?(account: Account): Promise<{ teamId: string; teamUrl: string } | null>;
   /** Slack Socket Mode: builds a Message (resolved labels, permalink) from a real-time message event. Optional. */
   liveMessage?(account: Account, event: Record<string, any>): Promise<Message>;
-  /** Send a reply you approved, in the same thread. Never called without an explicit user action. */
-  sendReply?(account: Account, inReplyTo: Message, text: string): Promise<Message | void>;
+  /**
+   * Send a reply you approved, in the same thread. Never called without an explicit user action.
+   * `as`: send it as the space's agent identity instead of you (the connector posts with that
+   * identity when it can, else signs the text; see connectors/identity.ts).
+   */
+  sendReply?(account: Account, inReplyTo: Message, text: string, as?: AgentIdentity): Promise<Message | void>;
+  /**
+   * Slack: store (token) or remove (null) the agent bot token used to reply as the agent identity.
+   * Validates it and returns the account fields to save (`agentBot`). Optional.
+   */
+  setAgentBot?(account: Account, token: string | null): Promise<Pick<Account, "agentBot">>;
   /**
    * Wave 7: your own messages since the cursor (null = last ~24h) in DMs, group DMs and in channel
    * threads/messages that mention someone. Read-only. Optional.

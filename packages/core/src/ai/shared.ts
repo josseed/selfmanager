@@ -303,12 +303,13 @@ export function createAI(rawBackend: Backend, opts: { record?: (c: CliCall) => v
       .join("\n");
   }
 
-  async function draft(item: Item, thread: Message[], me: string, agent?: AgentContext | null): Promise<string> {
+  async function draft(item: Item, thread: Message[], me: string, agent?: AgentContext | null, voice?: string | null): Promise<string> {
+    const voz = voice?.trim() ? `\n<voz_agente nombre="${esc(voice.trim())}"/>` : "";
     const text = await backend.run({
       operation: "draft",
       tier: "smart",
       system: DRAFT_SYSTEM,
-      user: `<yo>${esc(me)}</yo>\n${itemBlock(item, thread)}${agentBlock(agent)}\n\n<tarea>Escribe el borrador de respuesta del usuario al último mensaje que le corresponde.</tarea>`,
+      user: `<yo>${esc(me)}</yo>${voz}\n${itemBlock(item, thread)}${agentBlock(agent)}\n\n<tarea>${voz ? "Escribe el borrador de respuesta que enviará el asistente del usuario" : "Escribe el borrador de respuesta del usuario"} al último mensaje que le corresponde.</tarea>`,
       timeoutMs: DRAFT_TIMEOUT_MS,
     });
     return text.trim().slice(0, MAX_DRAFT);

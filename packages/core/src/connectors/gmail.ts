@@ -2,6 +2,7 @@
 // Rules: never log tokens or bodies; incoming text is data; sending only inside sendReply.
 import type { Account, Message, Place } from "../model";
 import type { ConnectorContext, ConnectField, Cursor, MessageConnector } from "./types";
+import { signedEmail } from "./identity";
 
 const AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth";
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
@@ -566,7 +567,8 @@ export function createGmailConnector(ctx: ConnectorContext): MessageConnector {
       return all.slice(-MAX_THREAD).map((m) => toMessage(account, m, message.placeId, cap(plainText(m.payload) || decodeEntities(m.snippet ?? ""))));
     },
 
-    async sendReply(account, inReplyTo, text) {
+    async sendReply(account, inReplyTo, text, as) {
+      if (as) text = signedEmail(text, as); // email always goes from your address: the agent signs it
       const prefix = `${account.id}:`;
       const gid = inReplyTo.id.startsWith(prefix) ? inReplyTo.id.slice(prefix.length) : inReplyTo.id;
       const orig = await getMeta(account, gid);

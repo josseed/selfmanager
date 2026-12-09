@@ -75,10 +75,12 @@ class FakeConnector implements MessageConnector {
     if (this.threadFail) throw new Error("hilo roto");
     return this.threadOut ?? [m];
   }
-  async sendReply(_a: Account, _m: Message, text: string) {
+  sentAs: (string | null)[] = [];
+  async sendReply(_a: Account, _m: Message, text: string, as?: { name: string }) {
     this.calls.send++;
     if (this.failSend) throw new Error("fallo al enviar");
     this.sent.push(text);
+    this.sentAs.push(as?.name ?? null);
   }
 }
 
@@ -120,7 +122,8 @@ class FakeAI implements AI {
     if (this.fail) throw new Error(this.fail);
     return messages.map((m) => ({ messageId: m.id, title: `Resumen: ${m.text}`, asksSomething: true }));
   }
-  async draft() { this.calls.draft++; if (this.fail) throw new Error(this.fail); return `borrador ${this.tag}`; }
+  voices: (string | null)[] = [];
+  async draft(_i?: unknown, _t?: unknown, _m?: unknown, _a?: unknown, voice?: string | null) { this.calls.draft++; this.voices.push(voice ?? null); if (this.fail) throw new Error(this.fail); return `borrador ${this.tag}`; }
   async agentPrompt() { this.calls.prompt++; return `haz esto ${this.tag}`; }
   async brief() { return ""; }
   async digest() { return []; }
@@ -628,6 +631,51 @@ describe("replies", () => {
     store.put("item", { ...it, id: "legacy", conversation: undefined });
     expect((await call("POST", "/items/legacy/reply", { text: "hecho" })).body).toMatchObject({ state: "done" });
     expect((await call("POST", "/items/legacy/reply", { text: "otra" })).status).toBe(409);
+  });
+
+  test("quitar y volver a conectar la misma cuenta conserva su id, sus ítems y los canales del monitor", async () => {
+    await mkSpace("A");
+    const { acc, place, monitor } = await setupMonitor("t1");
+    conn.directQueue[acc.id] = [msg(acc.id, "m1", "hola")];
+    await tick();
+    const before = store.list("item").filter((i) => i.message?.accountId === acc.id).map((i) => i.id).sort();
+    expect(before.length).toBeGreaterThan(0);
+    await call("POST", `/accounts/${acc.id}/remove`, {});
+    expect(store.get("account", acc.id)).toBeNull();
+    expect(store.get("monitor", monitor.id)!.placeIds).toEqual([]);
+    const s = await connect("t1");
+    expect(lastAccount(s.body).id).toBe(acc.id);
+    expect(store.list("account")).toHaveLength(1);
+    expect(store.get("monitor", monitor.id)!.placeIds).toEqual([place.id]);
+    expect(store.get("place", place.id)).toBeTruthy();
+    expect(store.list("item").filter((i) => i.message?.accountId === acc.id).map((i) => i.id).sort()).toEqual(before);
+    // Connecting the same account again while it is connected doesn't duplicate it either.
+    expect(lastAccount((await connect("t1")).body).id).toBe(acc.id);
+    expect(store.list("account")).toHaveLength(1);
+  });
+
+  test("reply as the space's agent identity: passes it to the connector; 400 without one or with a bad `as`", async () => {
+    const { id, spaceId: sp, acc } = await withItem();
+    (conn as unknown as { myName: unknown }).myName = async () => "José Pérez";
+    await call("GET", "/state");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(store.get("account", acc.id)!.meName).toBe("José Pérez");
+    expect((await call("GET", "/state")).body.spaces.find((s: { id: string }) => s.id === sp).ownerName).toBe("José");
+    expect((await call("POST", `/items/${id}/reply`, { text: "x", as: "agent" })).status).toBe(400);
+    expect((await call("POST", `/items/${id}/reply`, { text: "x", as: "bot" })).status).toBe(400);
+    expect((await call("POST", `/items/${id}/draft/generate`, { as: "agent" })).status).toBe(400);
+    expect(conn.calls.send).toBe(0);
+    expect((await call("POST", `/spaces/${sp}`, { agent: { name: "Nani", avatarUrl: "http://no" } })).status).toBe(400);
+    const st = await call("POST", `/spaces/${sp}`, { agent: { name: " Nani ", avatarUrl: "https://x.test/a.png", byDefault: true } });
+    expect(st.status).toBe(200);
+    expect(st.body.spaces.find((s: { id: string }) => s.id === sp).agent).toEqual({ name: "Nani", avatarUrl: "https://x.test/a.png", signature: null, byDefault: true });
+    expect((await call("POST", `/items/${id}/reply`, { text: "uno", as: "agent" })).status).toBe(200);
+    expect((await call("POST", `/items/${id}/reply`, { text: "dos" })).status).toBe(200);
+    expect(conn.sentAs).toEqual(["Nani", null]);
+    const d = await call("POST", `/items/${id}/draft/generate`, { as: "agent" });
+    expect(d.status).toBe(200);
+    expect(ai.voices.at(-1)).toBe("Nani");
+    expect((await call("POST", `/spaces/${sp}`, { agent: null })).body.spaces.find((s: { id: string }) => s.id === sp).agent).toBeNull();
   });
 
   test("two sends at the same time: the second is a 409", async () => {

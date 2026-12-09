@@ -4,7 +4,8 @@ import { api, type AppState, type Item } from "../api";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Textarea } from "@/components/ui/textarea";
-import { hasThread, isReanalyzing, replyLabels, SENT_NOTE } from "@/lib/replyBox";
+import { AGENT_MISSING_HINT, agentIdentityMissing, agentReplyOption, hasThread, isReanalyzing, replyLabels, SENT_NOTE } from "@/lib/replyBox";
+import { ReplyAs, type ReplyAsValue } from "@/components/ReplyAs";
 import { isSubmitShortcut } from "@/lib/submitShortcut";
 
 export const REPLY_BOX_ID = "monitor-reply";
@@ -22,6 +23,9 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
   const [drafting, setDrafting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const itemId = item.id;
+  const agentOpt = agentReplyOption(state, item);
+  const [as, setAs] = useState<ReplyAsValue>(agentOpt?.identity.byDefault ? "agent" : "me");
+  const sendAs: ReplyAsValue = agentOpt ? as : "me";
 
   const persist = () => {
     const v = latest.current;
@@ -47,7 +51,7 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
     setSending(true);
     setError(null);
     try {
-      await api.reply(itemId, body);
+      await api.reply(itemId, body, sendAs);
       saved.current = ""; // the core cleared the stored draft
       latest.current = "";
       setText("");
@@ -62,7 +66,7 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
     setDrafting(true);
     setError(null);
     try {
-      const it = await api.generateDraft(itemId);
+      const it = await api.generateDraft(itemId, sendAs);
       const next = it.draft ?? "";
       saved.current = next; // the core already stored it
       setText(next);
@@ -97,6 +101,7 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
         />
         <div className="flex flex-wrap items-center gap-1.5 border-t px-2 py-1.5">
           {state.ai.ready ? draftBtn : <span title="Elige una IA en Ajustes">{draftBtn}</span>}
+          {agentOpt && <ReplyAs option={agentOpt} value={sendAs} onChange={setAs} disabled={sending} />}
           <span className="ml-auto flex flex-wrap items-center gap-1.5">
             <Button variant="outline" size="xs" disabled={!body || sending || drafting} onClick={() => void send()}>
               {sending ? "Enviando…" : labels.button}<Kbd className="ml-1">⌘↵</Kbd>
@@ -110,6 +115,8 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
         </div>
       </div>
       {error && <p role="alert" className="text-xs text-urgent">{error}</p>}
+      {!error && !agentOpt && agentIdentityMissing(state, item) && <p className="text-[11px] text-muted-foreground">{AGENT_MISSING_HINT}</p>}
+      {!error && agentOpt && sendAs === "agent" && <p className="text-xs text-muted-foreground">{agentOpt.note}</p>}
       {!error && isReanalyzing(item) && <p role="status" className="text-xs text-muted-foreground">{SENT_NOTE}</p>}
     </section>
   );

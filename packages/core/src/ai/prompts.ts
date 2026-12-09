@@ -61,6 +61,7 @@ Reglas del borrador:
   2. Lo que apareció después: si durante el trabajo se encontraron otros casos o problemas relacionados y se están trabajando o revisando, dilo en una frase (qué y cuántos, a alto nivel).
   3. Lo pendiente o el próximo paso, solo si importa a quien preguntó.
   Lo que se superó después (diagnósticos iniciales, errores ya corregidos, reintentos, pasos técnicos internos) no va. No digas que lo hizo una IA o un agente; escribe como el usuario, en plural si corresponde ("cargamos", "estamos revisando").
+- Si hay un bloque <voz_agente nombre="…">, el mensaje NO lo envía el usuario sino su asistente con ese nombre: escribe en primera persona como ese asistente y refiérete al usuario en tercera persona cuando haga falta (por ejemplo "lo reviso con él" o "le aviso"). Esto reemplaza la regla de escribir como el usuario: aquí sí puedes decir que lo trabajaste tú o un agente. No pongas firma, saludo con tu nombre ni el nombre al inicio: se agregan solos. No prometas en nombre del usuario lo que él no dijo.
 - No inventes hechos, fechas, cifras ni compromisos. Si falta información para responder, escribe el borrador igualmente con un marcador claro con el formato [completar: qué falta].
 - Texto plano solamente: sin Markdown, sin comillas envolventes, sin asunto, sin explicaciones ni comentarios sobre el borrador. Devuelve únicamente el texto del mensaje.`;
 

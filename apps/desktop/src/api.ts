@@ -4,17 +4,17 @@
 // with `pnpm core`.
 import type { Place } from "@selfmanager/core/src/model";
 import type { ConnectField, ConnectorInfo } from "@selfmanager/core/src/connectors/types";
-import type { Item, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Correction } from "@selfmanager/core/src/model";
+import type { Item, Account, AgentIdentity, AgentProject, AgentSession, AgentRun, AgentStatus, Correction } from "@selfmanager/core/src/model";
 import type { QueueEntry } from "@selfmanager/core/src/queue";
 import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
-  LiveAccountReq, SessionSearchRes, SessionAiSearchReq, UsageView, FlowPreviewReq, FlowPreviewRes,
+  LiveAccountReq, SessionSearchRes, SessionAiSearchReq, UsageView, FlowPreviewReq, FlowPreviewRes, ReplyReq, AgentBotReq, GenerateDraftReq,
 } from "@selfmanager/core/src/contract";
 
 export type {
-  Item, Correction, QueueEntry, Account, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
+  Item, Correction, QueueEntry, Account, AgentIdentity, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
 };
@@ -30,7 +30,8 @@ async function resolveEndpoint(): Promise<Endpoint> {
 }
 
 async function call<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
-  endpoint ??= resolveEndpoint();
+  // A failed lookup (core still starting, e.g. waiting on a Keychain prompt) is not cached: the next call retries.
+  endpoint ??= resolveEndpoint().catch((e) => { endpoint = null; throw e; });
   const { url, token } = await endpoint;
   const res = await fetch(url + path, {
     method: init?.method ?? "GET",
@@ -73,6 +74,9 @@ export const api = {
   /** Slack real time: validates the xapp-… token, stores it in the Keychain and starts the socket. */
   enableLive: (id: string, appToken: string) => post<AppState>(`/accounts/${enc(id)}/live`, { appToken } satisfies LiveAccountReq),
   disableLive: (id: string) => post<AppState>(`/accounts/${enc(id)}/live/remove`, {}),
+  /** Slack agent bot: validates the xoxb-… token and stores it in the Keychain (replies "como agente"). */
+  setAgentBot: (id: string, botToken: string) => post<AppState>(`/accounts/${enc(id)}/agent-bot`, { botToken } satisfies AgentBotReq),
+  removeAgentBot: (id: string) => post<AppState>(`/accounts/${enc(id)}/agent-bot/remove`, {}),
   listPlaces: (accountId: string) => call<Place[]>(`/accounts/${enc(accountId)}/places`),
   createMonitor: (body: MonitorReq) => post<AppState>("/monitors", body),
   updateMonitor: (id: string, body: MonitorReq) => post<AppState>(`/monitors/${enc(id)}`, body),
@@ -82,9 +86,10 @@ export const api = {
   flowRetry: (id: string) => post<Item>(`/items/${enc(id)}/flow/retry`, {}),
   flowLaunch: (id: string) => post<Item>(`/items/${enc(id)}/flow/launch`, {}),
   setAiChoice: (scope: AiChoiceReq["scope"], choice: AiChoice | null) => post<AppState>("/ai/choice", { scope, choice } satisfies AiChoiceReq),
-  generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
+  /** `as: "agent"`: written as the space's agent identity (its assistant), not as you. */
+  generateDraft: (id: string, as: GenerateDraftReq["as"] = "me") => post<Item>(`/items/${enc(id)}/draft/generate`, { as } satisfies GenerateDraftReq),
   /** The only call that sends a message. Only from an explicit "Enviar" click. */
-  reply: (id: string, text: string) => post<Item>(`/items/${enc(id)}/reply`, { text }),
+  reply: (id: string, text: string, as: ReplyReq["as"] = "me") => post<Item>(`/items/${enc(id)}/reply`, { text, as } satisfies ReplyReq),
   thread: (id: string) => call<ThreadRes>(`/items/${enc(id)}/thread`),
   agentPrompt: (id: string) => post<{ prompt: string }>(`/items/${enc(id)}/agent/prompt`, {}),
   // Wave 4

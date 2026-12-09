@@ -52,6 +52,7 @@ export function Monitores({ state, onState, refresh }: { state: AppState; onStat
   const [notMineOpen, setNotMineOpen] = useState(false);
   const [fuenteMenu, setFuenteMenu] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [retrying, setRetrying] = useState(false);
 
   const monitors = state.monitors;
   const tab = tabRaw !== ALL && monitors.some((m) => m.id === tabRaw) ? tabRaw : ALL;
@@ -81,6 +82,17 @@ export function Monitores({ state, onState, refresh }: { state: AppState; onStat
   const failures = scoped.flatMap((m) => m.failures ?? []);
   const health = healthTotals(scoped);
   const discardedToday = discardedItems(scope, false).length;
+
+  // "Reintentar" in the health strip really retries every failure of the monitors in view (one call per monitor).
+  const retryAll = async () => {
+    setRetrying(true);
+    setError(null);
+    try {
+      let last: AppState | null = null;
+      for (const m of scoped) if ((m.failures?.length ?? 0) > 0) last = await api.retryFailures(m.id);
+      if (last) onState(last);
+    } catch { setError("No se pudo reintentar. Prueba de nuevo en un momento."); } finally { setRetrying(false); }
+  };
 
   // First time an item is opened in the detail: mark it seen (fire and forget).
   const seenId = current && !current.item.seenAt ? current.item.id : null;
@@ -168,7 +180,7 @@ export function Monitores({ state, onState, refresh }: { state: AppState; onStat
         )}
       </header>
 
-      <HealthStrip health={health} failures={failures.length} onSee={() => setPanel("failures")} onRetry={() => setPanel("failures")} />
+      <HealthStrip health={health} failures={failures.length} retrying={retrying} onSee={() => setPanel("failures")} onRetry={() => void retryAll()} />
       {error && <p role="alert" className="shrink-0 border-b px-4 py-1.5 text-xs text-urgent">{error}</p>}
 
       {monitors.length === 0 ? (
@@ -265,7 +277,7 @@ function TabButton({ on, onClick, children }: { on: boolean; onClick: () => void
   );
 }
 
-function HealthStrip({ health, failures, onSee, onRetry }: { health: ReturnType<typeof healthTotals>; failures: number; onSee: () => void; onRetry: () => void }) {
+function HealthStrip({ health, failures, retrying, onSee, onRetry }: { health: ReturnType<typeof healthTotals>; failures: number; retrying: boolean; onSee: () => void; onRetry: () => void }) {
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-x-3.5 gap-y-1 border-b bg-foreground/[0.02] px-4 py-1.5 text-[11.5px] text-muted-foreground">
       <span>
@@ -279,7 +291,9 @@ function HealthStrip({ health, failures, onSee, onRetry }: { health: ReturnType<
           <TriangleAlert className="size-3.5" />
           <b className="font-medium">{failures} {failures === 1 ? "fallido" : "fallidos"}</b>
           <button type="button" className="underline underline-offset-2" onClick={onSee}>ver</button>
-          <Button variant="outline" size="xs" className="h-5 px-2 text-[11px]" onClick={onRetry}>Reintentar</Button>
+          <Button variant="outline" size="xs" className="h-5 px-2 text-[11px]" disabled={retrying} onClick={onRetry}>
+            {retrying && <LoaderCircle className="animate-spin" />}Reintentar
+          </Button>
         </span>
       )}
     </div>
