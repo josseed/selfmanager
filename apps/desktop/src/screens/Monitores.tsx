@@ -318,22 +318,50 @@ const FLOW_DRAFT = {
 } as const;
 
 /** Wave 12: what the monitor flow did with this item (opened T3 by itself, its draft, or why it could not). */
-function FlowNote({ item, refresh }: { item: Item; refresh: () => void }) {
+function FlowNote({ item, monitor, maxRunning, refresh }: { item: Item; monitor?: MonitorView; maxRunning: number; refresh: () => void }) {
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const flow = item.agentRun?.flow;
+  if (item.flowQueued && !item.flowFor) {
+    return (
+      <div className="flex items-center gap-2 text-xs text-muted-foreground">
+        <Workflow className="size-3.5 shrink-0" />
+        <span>En cola para el flujo: T3 se abre en cuanto haya espacio (máximo {maxRunning} a la vez).</span>
+      </div>
+    );
+  }
+  // A "te toca" from before the flow was turned on: the flow does not take it by itself, you choose.
+  const backlog = !!monitor?.flow?.enabled && !monitor.flowIssue && !item.flowFor && !item.flowError && !flow &&
+    item.state === "open" && item.conversation?.status === "te_toca" &&
+    item.agentRun?.status !== "working" && item.agentRun?.status !== "waiting" &&
+    Date.parse(item.waitingSince) < Date.parse(monitor.flow.enabledAt);
+  if (backlog) {
+    const launch = async () => {
+      setBusy(true);
+      setError(null);
+      try { await api.flowLaunch(item.id); refresh(); } catch (e) { setError(e instanceof Error ? e.message : "No se pudo lanzar."); } finally { setBusy(false); }
+    };
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <Workflow className="size-3.5 shrink-0" />
+        <span>Llegó antes de activar el flujo, así que no se lanzó solo.</span>
+        <Button variant="outline" size="xs" disabled={busy} onClick={() => void launch()}>{busy ? "Abriendo…" : "Lanzar flujo"}</Button>
+        {error && <span className="text-urgent">{error}</span>}
+      </div>
+    );
+  }
   if (item.flowError) {
     const retry = async () => {
       setBusy(true);
-      setError(false);
-      try { await api.flowRetry(item.id); refresh(); } catch { setError(true); } finally { setBusy(false); }
+      setError(null);
+      try { await api.flowRetry(item.id); refresh(); } catch { setError("No se pudo reintentar."); } finally { setBusy(false); }
     };
     return (
       <div className="flex flex-wrap items-center gap-2 text-xs text-urgent">
         <Workflow className="size-3.5" />
         <span>Flujo: {item.flowError.error}</span>
         <Button variant="outline" size="xs" disabled={busy} onClick={() => void retry()}>{busy ? "Abriendo…" : "Reintentar"}</Button>
-        {error && <span>No se pudo reintentar.</span>}
+        {error && <span>{error}</span>}
       </div>
     );
   }
@@ -375,7 +403,7 @@ function Detail({ x, state, refresh, canReply, canDismiss, onT3, onDone, onNotMi
         {run && <RunTag status={run.status} />}
       </div>
       {m.conversation?.why && <div className="border-l-2 border-urgent pl-2.5 text-foreground/80">{m.conversation.why}</div>}
-      <FlowNote item={m} refresh={refresh} />
+      <FlowNote item={m} monitor={state.monitors.find((mon) => mon.id === m.monitorId)} maxRunning={state.flow.maxRunning} refresh={refresh} />
       {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {!run && <Button size="xs" onClick={onT3}>Enviar a T3<Kbd className="ml-1">T</Kbd></Button>}

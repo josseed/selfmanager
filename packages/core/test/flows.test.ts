@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { AgentAdapter } from "../src/agents/types";
 import type { AI, AiHost, ConversationInput, ConversationVerdict } from "../src/ai/types";
 import { createApp } from "../src/app";
-import type { Cursor, MessageConnector } from "../src/connectors/types";
+import { MessageGoneError, type Cursor, type MessageConnector } from "../src/connectors/types";
 import type { AiProviderView, AppState } from "../src/contract";
 import { FLOW_FOOTER, renderFlowPrompt } from "../src/flows";
 import type { Account, AgentSession, AgentStatus, Item, Message, Place } from "../src/model";
@@ -47,6 +47,7 @@ class FakeConnector implements MessageConnector {
   sent: string[] = [];
   placeQueue: Record<string, Message[]> = {};
   threadOut: Record<string, Message[]> = {};
+  gone = new Set<string>();
   async connect(): Promise<Account> { return { id: "x", spaceId: "x", kind: "x", name: "ws", me: "U1" }; }
   async disconnect() {}
   async listPlaces(account: Account): Promise<Place[]> {
@@ -57,7 +58,10 @@ class FakeConnector implements MessageConnector {
     return { messages, cursor: { value: `f${messages.length}` } };
   }
   async directToMe() { return { messages: [], cursor: { value: "d" } }; }
-  async thread(_a: Account, m: Message) { return this.threadOut[m.threadKey] ?? [m]; }
+  async thread(_a: Account, m: Message) {
+    if (this.gone.has(m.threadKey)) throw new MessageGoneError("borrado");
+    return this.threadOut[m.threadKey] ?? [m];
+  }
   async sendReply(_a: Account, _m: Message, text: string) { this.sent.push(text); }
 }
 
@@ -361,5 +365,93 @@ describe("monitor flow", () => {
     s = await getState();
     expect(s.monitors[0].flowIssue).toContain("ya no está");
     expect(monitor.id).toBeTruthy();
+  });
+
+  test("Lanzar flujo: a te toca from before the flow opens T3 on demand, once", async () => {
+    const { acc, place, monitor } = await setup(null);
+    const past = { at: new Date(Date.now() - 60_000).toISOString() };
+    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "viejo", place.id, past)];
+    await tick();
+    const id = only().id;
+    expect((await call("POST", `/items/${id}/flow/launch`, {})).status).toBe(409); // no flow yet
+    await Bun.sleep(5);
+    await call("POST", `/monitors/${monitor.id}`, { flow: { enabled: true, projectId: "p1", template: TEMPLATE } });
+    await tick();
+    expect(t3.starts).toHaveLength(0);
+
+    const r = await call("POST", `/items/${id}/flow/launch`, {});
+    expect(r.status).toBe(200);
+    expect(t3.starts).toHaveLength(1);
+    expect(t3.starts[0].prompt).toContain("viejo");
+    expect(r.body).toMatchObject({ flowQueued: null, agentRun: { status: "working", flow: { draft: "pending" } } });
+    expect((await call("POST", `/items/${id}/flow/launch`, {})).status).toBe(409); // already taken
+    await tick();
+    expect(t3.starts).toHaveLength(1);
+  });
+
+  test("Lanzar flujo waits for a free slot and survives the daily cap", async () => {
+    const { acc, place, monitor } = await setup(null);
+    const ago = (n: number) => ({ at: new Date(Date.now() - n * 1000).toISOString() });
+    conn.placeQueue[acc.id] = [msg(acc.id, "a", "uno", place.id, ago(30)), msg(acc.id, "b", "dos", place.id, ago(20)), msg(acc.id, "c", "tres", place.id, ago(10))];
+    await tick();
+    await Bun.sleep(5);
+    await call("POST", `/monitors/${monitor.id}`, { flow: { enabled: true, projectId: "p1", template: TEMPLATE } });
+    store.setSetting(`flow.count.${monitor.id}`, `${new Date().toISOString().slice(0, 10)}|99`);
+    const ids = monitorItems().map((i) => i.id);
+    for (const id of ids) expect((await call("POST", `/items/${id}/flow/launch`, {})).status).toBe(200);
+    expect(t3.starts).toHaveLength(2); // two at a time
+    const queued = monitorItems().find((i) => i.flowQueued)!;
+    expect(queued.flowFor).toBeFalsy();
+    t3.threads.th1 = { status: "done", lastReply: "ok" };
+    await tick();
+    expect(t3.starts).toHaveLength(3);
+    expect(store.get("item", queued.id)).toMatchObject({ flowQueued: null, flowError: null });
+  });
+
+  test("a message deleted at the source closes its conversation (thread view and flow)", async () => {
+    const { acc, place, monitor } = await setup(null);
+    const m1 = msg(acc.id, "m1", "borrado luego", place.id);
+    conn.placeQueue[acc.id] = [m1];
+    await tick();
+    const id = only().id;
+    conn.gone.add(m1.threadKey);
+    const r = await call("GET", `/items/${id}/thread`);
+    expect(r.status).toBe(200);
+    expect(r.body.gone).toBe("El mensaje fue borrado en Fake.");
+    expect(r.body.messages.map((m: Message) => m.id)).toEqual(["m1"]);
+    expect(store.get("item", id)).toMatchObject({ state: "done", conversation: { status: "resuelto", autoClosed: { reason: "El mensaje fue borrado en Fake." } } });
+    expect((await getState()).triage.autoClosedToday.map((i) => i.id)).toContain(id);
+
+    // A flow never opens T3 for a deleted one.
+    const m2 = msg(acc.id, "m2", "también borrado", place.id);
+    conn.placeQueue[acc.id] = [m2];
+    await tick();
+    const id2 = monitorItems().find((i) => i.id !== id)!.id;
+    await Bun.sleep(5);
+    await call("POST", `/monitors/${monitor.id}`, { flow: { enabled: true, projectId: "p1", template: TEMPLATE } });
+    conn.gone.add(m2.threadKey);
+    const l = await call("POST", `/items/${id2}/flow/launch`, {});
+    expect(l.body.state).toBe("done");
+    expect(t3.starts).toHaveLength(0);
+    expect((await getState()).monitors[0].flowToday).toBe(0);
+  });
+
+  test("the refresh pass closes conversations whose message was deleted and keeps going", async () => {
+    const { acc, place } = await setup(null);
+    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "uno", place.id), msg(acc.id, "m2", "dos", place.id)];
+    await tick();
+    const [a, b] = monitorItems().sort((x, y) => x.id.localeCompare(y.id));
+    const reads: string[] = [];
+    const withConv = Object.assign(Object.create(conn) as MessageConnector, {
+      async conversation(_acc: Account, ref: { key: string }) {
+        reads.push(ref.key);
+        if (ref.key === a.conversation!.ref.key) throw new MessageGoneError("borrado");
+        return [b.message!];
+      },
+    });
+    await app.conversations.refresh(store.get("account", acc.id)!, withConv);
+    expect(reads).toHaveLength(2);
+    expect(store.get("item", a.id)?.state).toBe("done");
+    expect(store.get("item", b.id)?.state).toBe("open");
   });
 });

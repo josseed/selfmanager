@@ -141,7 +141,7 @@ export class FlowEngine {
         i.monitorId === m.id && !i.supersededBy && i.state === "open" && !!i.message &&
         i.conversation?.status === "te_toca" && !i.flowFor &&
         i.agentRun?.status !== "working" && i.agentRun?.status !== "waiting" &&
-        !(Date.parse(i.waitingSince) < since),
+        (!!i.flowQueued || !(Date.parse(i.waitingSince) < since)),
       )
       .sort((a, b) => a.waitingSince.localeCompare(b.waitingSince));
   }
@@ -180,7 +180,7 @@ export class FlowEngine {
       for (const item of this.due({ ...m, flow })) {
         if (this.workingIn(m.spaceId) >= max) break; // the rest go in a later pass
         const at = new Date(this.now()).toISOString();
-        if (this.openedToday(m.id) >= cap && !this.forced.has(item.id)) {
+        if (this.openedToday(m.id) >= cap && !this.forced.has(item.id) && !item.flowQueued) {
           // Never queued for tomorrow (that would be a burst): it waits for "Reintentar".
           const capped = store.update("item", item.id, { flowFor: item.waitingSince, flowError: { at, error: `Tope de ${cap} sesiones por día alcanzado` } });
           if (capped) this.o.notices?.add(capped, `flow-cap-${item.waitingSince}`, `${m.name} · Flujo en pausa`, `Tope diario alcanzado: ${item.title}`);
@@ -188,14 +188,15 @@ export class FlowEngine {
         }
         this.forced.delete(item.id);
         // Marked before calling T3: a crash or a slow CLI never opens a second session for it.
-        store.update("item", item.id, { flowFor: item.waitingSince, flowError: null });
-        this.countOne(m.id);
+        store.update("item", item.id, { flowFor: item.waitingSince, flowError: null, flowQueued: null });
         let messages: Message[] = [];
         try {
           messages = await this.o.thread(item);
         } catch {
           /* context is best effort */
         }
+        if (store.get("item", item.id)?.state !== "open") continue; // closed while reading (e.g. deleted at the source)
+        this.countOne(m.id);
         if (!messages.length && item.message) messages = [item.message];
         const prompt = renderFlowPrompt(flow.template, { monitor: m, item, messages });
         const title = clip(`${m.name}: ${item.title}`, FLOW_LIMITS.title);
@@ -259,6 +260,26 @@ export class FlowEngine {
       const done = set("done", null, { draft: text });
       if (done) this.o.notices?.add(done, `flow-draft-${run.sessionId}`, `${name} · Borrador listo`, item.title);
     }
+  }
+
+  /**
+   * Why "Lanzar flujo" cannot take this item (null = it can): a "te toca" of a flow monitor from before the flow
+   * was turned on, that the flow never handled. Newer ones start by themselves.
+   */
+  launchIssue(item: Item): string | null {
+    const m = item.monitorId ? this.o.store.get("monitor", item.monitorId) : undefined;
+    if (!m?.flow?.enabled) return "El monitor no tiene un flujo activo.";
+    const issue = this.issue(m);
+    if (issue) return issue;
+    if (item.supersededBy || item.state !== "open" || !item.message || item.conversation?.status !== "te_toca") return "Solo conversaciones abiertas donde te toca.";
+    if (item.agentRun?.status === "working" || item.agentRun?.status === "waiting") return "T3 ya está trabajando en esta conversación.";
+    if (item.flowFor || item.flowQueued) return "El flujo ya tomó esta conversación.";
+    return null;
+  }
+
+  /** "Lanzar flujo": queued for the next pass (persisted), past the daily cap since you asked for it. */
+  launch(itemId: string) {
+    this.o.store.update("item", itemId, { flowQueued: new Date(this.now()).toISOString(), flowError: null });
   }
 
   /** "Reintentar": the item may be handled again by its flow (next pass). */

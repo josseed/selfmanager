@@ -4,7 +4,7 @@
 // nor included in thrown errors.
 import type { Account, Message, Place } from "../model";
 import { BoundedMap, resolveSlackText, toSlackMentions, type KnownUser } from "./slack-text";
-import type { ConnectorContext, Cursor, MessageConnector, SentMessage } from "./types";
+import { MessageGoneError, type ConnectorContext, type Cursor, type MessageConnector, type SentMessage } from "./types";
 
 const API = "https://slack.com/api/";
 const DAY = 86400;
@@ -51,6 +51,12 @@ const clean = (s: unknown) =>
     .replace(/xox[a-z]-[A-Za-z0-9-]*/gi, "")
     .replace(/[^A-Za-z0-9_:,.-]/g, "")
     .slice(0, 80);
+
+/** conversations.replies on a message Slack no longer has (deleted, or its whole thread deleted). */
+const GONE_CODES = new Set(["thread_not_found", "message_not_found"]);
+function goneOr(e: unknown): unknown {
+  return e instanceof SlackApiError && GONE_CODES.has(e.code) ? new MessageGoneError("El mensaje ya no existe en Slack (fue borrado).") : e;
+}
 
 function slackError(method: string, j: Json): Error {
   const code = clean(j.error) || "unknown";
@@ -529,7 +535,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
             j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200, cursor });
           } catch (e) {
             if (page > 0 && e instanceof SlackApiError && e.code === "ratelimited") break;
-            throw e;
+            throw page === 0 ? goneOr(e) : e;
           }
           raw.push(...((j.messages ?? []) as Json[]));
           cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;
@@ -568,7 +574,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
           j = await call(token, "conversations.replies", { channel, ts: threadTs, limit: 200, cursor });
         } catch (e) {
           if (page > 0 && e instanceof SlackApiError && e.code === "ratelimited") break; // keep what we have
-          throw e;
+          throw page === 0 ? goneOr(e) : e;
         }
         raw.push(...((j.messages ?? []) as Json[]));
         cursor = j.has_more ? j.response_metadata?.next_cursor || undefined : undefined;

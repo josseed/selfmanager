@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createSlackConnector } from "../src/connectors/slack";
-import type { ConnectorContext } from "../src/connectors/types";
+import { isGone, type ConnectorContext } from "../src/connectors/types";
 import type { Account } from "../src/model";
 
 const fx = (name: string) => JSON.parse(readFileSync(join(import.meta.dir, "fixtures/slack", name), "utf8"));
@@ -120,6 +120,19 @@ describe("slack connector", () => {
         ["mi respuesta", true, false],
         ["respuesta de bot", false, true],
       ]);
+    });
+
+    test("un mensaje borrado (thread_not_found) es 'gone'; otros errores no", async () => {
+      const s = setup({ "conversations.replies": () => ({ ok: false, error: "thread_not_found" }) });
+      withToken(s);
+      const e1 = await s.slack.conversation!(account, ref, 20).catch((e) => e);
+      expect(isGone(e1)).toBe(true);
+      const e2 = await s.slack.thread(account, { id: "acc1:C1:100.000001", threadKey: ref.threadKey } as any).catch((e) => e);
+      expect(isGone(e2)).toBe(true);
+      const t = setup({ "conversations.replies": () => ({ ok: false, error: "channel_not_found" }) });
+      withToken(t);
+      const e3 = await t.slack.conversation!(account, ref, 20).catch((e) => e);
+      expect(isGone(e3)).toBe(false);
     });
 
     test("thread() también marca lo propio como mío", async () => {

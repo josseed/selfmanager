@@ -145,6 +145,9 @@ export function Conversation({ itemId, version = 0, lastMessageId = "", thread =
           <button type="button" onClick={() => void load()} className="text-info hover:underline">Reintentar</button>
         </p>
       )}
+      {t?.gone && !failed && (
+        <p className="px-3.5 py-2 text-xs text-muted-foreground">{t.gone} La conversación se cerró sola; abajo queda la copia que se guardó.</p>
+      )}
       {data && msgs.length === 0 && !failed && <p className="px-3.5 py-2 text-xs text-muted-foreground">Sin mensajes.</p>}
 
       {data && split && root && (

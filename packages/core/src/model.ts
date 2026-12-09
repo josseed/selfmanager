@@ -147,6 +147,8 @@ export interface Item {
   flowFor?: string | null;
   /** Wave 12: the flow could not open the T3 session (short fixed text). Cleared by "Reintentar". */
   flowError?: { at: string; error: string } | null;
+  /** Wave 12: ISO, you asked the flow to take this "te toca" from before it was turned on ("Lanzar flujo"). */
+  flowQueued?: string | null;
 }
 
 // ---- Wave 8: conversations analysed as a whole -----------------------------------------------

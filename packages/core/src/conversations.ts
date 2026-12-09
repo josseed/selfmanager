@@ -7,7 +7,7 @@ import type { AI, ConversationInput, ConversationVerdict } from "./ai/types";
 import { addBusinessHours } from "./business-hours";
 import type { ConnectorRegistry } from "./connectors/registry";
 import { plainText } from "./connectors/slack-text";
-import type { MessageConnector } from "./connectors/types";
+import { isGone, type MessageConnector } from "./connectors/types";
 import type { MonitorFailure } from "./contract";
 import type { Account, ConvRef, ConvStatus, Conversation, Correction, FollowUp, Item, Message, Monitor } from "./model";
 import type { Notices } from "./notices";
@@ -341,11 +341,33 @@ export class ConversationEngine {
         const newest = msgs[msgs.length - 1];
         if (newest && newest.id !== conv.lastMessageId) this.touch(account, newest, { ref: conv.ref, monitorId: it.monitorId, bypassSeen: true });
       } catch (e) {
+        if (isGone(e)) {
+          this.gone(it);
+          continue;
+        }
         this.log(`${account.kind}/${account.id}: ${errMsg(e)}`);
         return false;
       }
     }
     return true;
+  }
+
+  /**
+   * The conversation's message was deleted at the source: nothing left to answer, so it closes by itself
+   * ("descartados", undoable). Never while T3 works on it. Returns the item as it is now.
+   */
+  gone(item: Item): Item {
+    const cur = this.o.store.get("item", item.id) ?? item;
+    if (!cur.conversation || cur.agentRun?.status === "working") return cur;
+    if (cur.state === "done") return cur;
+    const at = new Date(this.now()).toISOString();
+    const account = cur.message ? this.o.store.get("account", cur.message.accountId) : undefined;
+    const source = (account && this.o.registry.get(account.kind)?.info.displayName) || "la fuente";
+    const why = `El mensaje fue borrado en ${source}.`;
+    return this.o.store.put("item", {
+      ...cur, state: "done", closedAt: at, snoozedUntil: null,
+      conversation: { ...cur.conversation, status: "resuelto", why, autoClosed: { at, reason: why } },
+    });
   }
 
   // ---- Overdue ---------------------------------------------------------------------------------

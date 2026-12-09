@@ -80,6 +80,7 @@ export const api = {
   /** Wave 12: the prompt a monitor flow would send to T3 (sends nothing). */
   flowPreview: (body: FlowPreviewReq) => post<FlowPreviewRes>("/monitors/flow/preview", body),
   flowRetry: (id: string) => post<Item>(`/items/${enc(id)}/flow/retry`, {}),
+  flowLaunch: (id: string) => post<Item>(`/items/${enc(id)}/flow/launch`, {}),
   setAiChoice: (scope: AiChoiceReq["scope"], choice: AiChoice | null) => post<AppState>("/ai/choice", { scope, choice } satisfies AiChoiceReq),
   generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
   /** The only call that sends a message. Only from an explicit "Enviar" click. */

@@ -1,5 +1,15 @@
 import type { Account, ConvRef, Message, Place } from "../model";
 
+/**
+ * Thrown by `thread()`/`conversation()` when the conversation no longer exists at the source (its message was
+ * deleted). The core closes the conversation instead of showing a read error.
+ */
+export class MessageGoneError extends Error {
+  readonly gone = true;
+}
+
+export const isGone = (e: unknown): boolean => e instanceof MessageGoneError || (e as { gone?: unknown } | null)?.gone === true;
+
 export interface Cursor {
   value: string | null;
 }

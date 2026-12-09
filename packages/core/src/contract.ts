@@ -201,6 +201,10 @@ export interface SendToAgentReq { projectId: string; prompt: string; title?: str
  * is not in the active space.
  */
 
+/**
+ * POST /items/:id/flow/launch — Wave 12: "Lanzar flujo" on a "te toca" the flow never took (from before it was
+ * turned on). 409 with the reason when it cannot. Returns the Item.
+ */
 /** POST /items/:id/flow/retry — Wave 12: let the monitor flow handle the item again (after a T3 error or the daily cap). Returns the Item. */
 
 /** POST /items/:id/agent/reply — follow up in the same thread (answer a question). Returns the Item. */
@@ -312,6 +316,8 @@ export interface ThreadRes {
   messages: Message[];
   /** id of the item's own message inside `messages` (to highlight it). */
   focusId: string;
+  /** Set when the message was deleted at the source: `messages` is only the stored copy and the conversation was closed. */
+  gone?: string;
 }
 
 // ---- Wave 4: Agentes canvas ------------------------------------------------------------------

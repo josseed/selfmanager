@@ -11,7 +11,7 @@ import type { AgentContext, AI, AiHost } from "./ai/types";
 import { backfillUsage, recordUsage, usageFor } from "./usage";
 import { ConnectorRegistry } from "./connectors/registry";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
-import type { ConnectorContext, MessageConnector } from "./connectors/types";
+import { isGone, type ConnectorContext, type MessageConnector } from "./connectors/types";
 import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq, SessionAiSearchReq } from "./contract";
 import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
@@ -418,7 +418,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     try {
       const t = await contextOf(item, account, connector, item.message);
       return t.length ? t : [item.message];
-    } catch {
+    } catch (e) {
+      if (isGone(e)) conversations.gone(item); // deleted at the source: it closes (a flow then skips it)
       return [item.message];
     }
   }
@@ -534,7 +535,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (req.method === "GET" && seg[0] === "items" && seg.length === 3 && seg[2] === "thread") {
       const item = activeItem(seg[1]);
       const { message, account, connector } = itemMessage(item);
-      const got = await connectorCall(() => contextOf(item, account, connector, message));
+      let got: Message[];
+      try {
+        got = await contextOf(item, account, connector, message);
+      } catch (e) {
+        if (!isGone(e)) throw new HttpError(502, e instanceof Error ? e.message : "connector error");
+        // Deleted at the source: the conversation closes by itself and the stored message is all there is.
+        const closed = conversations.gone(item);
+        return json({ messages: [message], focusId: message.id, gone: closed.conversation?.why || "El mensaje fue borrado." } satisfies ThreadRes);
+      }
       const messages = got.some((m) => m.id === message.id)
         ? got
         : [...got, message].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
@@ -1105,6 +1114,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       }
     }
 
+    if (seg[0] === "items" && seg.length === 4 && seg[2] === "flow" && seg[3] === "launch") {
+      const item = activeItem(seg[1]);
+      notDemo();
+      const issue = flows.launchIssue(item);
+      if (issue) throw new HttpError(409, issue);
+      flows.launch(item.id);
+      await flows.step();
+      return json(store.get("item", item.id));
+    }
     if (seg[0] === "items" && seg.length === 4 && seg[2] === "flow" && seg[3] === "retry") {
       const item = activeItem(seg[1]);
       notDemo();
