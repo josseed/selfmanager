@@ -10,7 +10,7 @@ import type { Detection } from "@selfmanager/core/src/agents/types";
 import type {
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, AckNoticesReq, SettingsReq, ThreadRes,
-  LiveAccountReq, SessionSearchRes, SessionAiSearchReq, UsageView,
+  LiveAccountReq, SessionSearchRes, SessionAiSearchReq, UsageView, FlowPreviewReq, FlowPreviewRes,
 } from "@selfmanager/core/src/contract";
 
 export type {
@@ -77,6 +77,9 @@ export const api = {
   createMonitor: (body: MonitorReq) => post<AppState>("/monitors", body),
   updateMonitor: (id: string, body: MonitorReq) => post<AppState>(`/monitors/${enc(id)}`, body),
   removeMonitor: (id: string) => post<AppState>(`/monitors/${enc(id)}/remove`, {}),
+  /** Wave 12: the prompt a monitor flow would send to T3 (sends nothing). */
+  flowPreview: (body: FlowPreviewReq) => post<FlowPreviewRes>("/monitors/flow/preview", body),
+  flowRetry: (id: string) => post<Item>(`/items/${enc(id)}/flow/retry`, {}),
   setAiChoice: (scope: AiChoiceReq["scope"], choice: AiChoice | null) => post<AppState>("/ai/choice", { scope, choice } satisfies AiChoiceReq),
   generateDraft: (id: string) => post<Item>(`/items/${enc(id)}/draft/generate`, {}),
   /** The only call that sends a message. Only from an explicit "Enviar" click. */

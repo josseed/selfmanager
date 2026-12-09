@@ -16,8 +16,9 @@ import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeR
 import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
+import { DEFAULT_FLOW_TEMPLATE, FLOW_DAILY_CAP, FLOW_LIMITS, FLOW_MAX_RUNNING, FLOW_VARIABLES, FlowEngine, renderFlowPrompt } from "./flows";
 import { dropHealth, healthOf, startOfDay } from "./monitor-health";
-import type { Account, AgentSession, Item, Message, Monitor, Place } from "./model";
+import type { Account, AgentSession, Item, Message, Monitor, MonitorFlow, Place } from "./model";
 import { handleOpen, spawnOpen, type OpenRunner } from "./open";
 import { Notices, badgeCount } from "./notices";
 import { addBusinessHours } from "./business-hours";
@@ -193,7 +194,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const duplicates = new DuplicateEngine({ store, adapter, analysis });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const search = new SessionSearch({ store, adapter, topics, activeSpace: () => activeSpaceId(), autoContinue: true });
+  const flows = new FlowEngine({ store, adapter, notices, isDemo, thread: (item) => threadAny(item), draft: (item) => flowDraft(item) });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), async () => {
+    await flows.step();
     if (!isDemo()) await backfillUsage(store, adapter, (spaceId) => loadAnalysisSettings(store, spaceId).model).catch(() => undefined);
     await analysis.step();
     await duplicates.poll().catch(() => undefined);
@@ -278,6 +281,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         },
         failures: engine.failures(m),
         botsSeen: h.botsSeen,
+        flowIssue: flows.issue(m),
+        flowToday: m.flow ? flows.openedToday(m.id) : 0,
       };
     });
     const hidden = analysisProjectIds(store); // analysis projects are not shown as normal projects
@@ -321,6 +326,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         })),
       ),
       ai: await aiView(spaceId),
+      flow: { defaultTemplate: DEFAULT_FLOW_TEMPLATE, variables: FLOW_VARIABLES, maxRunning: FLOW_MAX_RUNNING, dailyCap: FLOW_DAILY_CAP },
     };
   }
 
@@ -398,6 +404,51 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     } catch {
       return [item.message]; // context is best effort
     }
+  }
+
+  /**
+   * Wave 12: the conversation of an item of ANY space (flows run in the background for every space).
+   * Best effort: the stored message alone when the account or connector is gone or the read fails.
+   */
+  async function threadAny(item: Item): Promise<Message[]> {
+    if (!item.message) return [];
+    const account = store.get("account", item.message.accountId);
+    const connector = account ? registry.get(account.kind) : undefined;
+    if (!account || !connector) return [item.message];
+    try {
+      const t = await contextOf(item, account, connector, item.message);
+      return t.length ? t : [item.message];
+    } catch {
+      return [item.message];
+    }
+  }
+
+  /** Wave 12: the draft a flow writes when its T3 session ends (same as "Borrador con IA"). null = no usable AI. */
+  async function flowDraft(item: Item): Promise<string | null> {
+    if (!item.message) return null;
+    const model = await aiFor(item.spaceId);
+    if (!model) return null;
+    const account = store.get("account", item.message.accountId);
+    return model.draft(item, await threadAny(item), account?.me ?? account?.name ?? "", await agentContextOf(item));
+  }
+
+  /** Wave 12: the `flow` of a monitor body. undefined = not given (keep), null = remove. */
+  function flowOf(b: Body, space: string, prev: MonitorFlow | null | undefined): MonitorFlow | null | undefined {
+    const raw = b.flow;
+    if (raw === undefined) return undefined;
+    if (raw === null) return null;
+    if (typeof raw !== "object" || Array.isArray(raw)) throw bad("invalid flow");
+    const o = raw as Body;
+    if (typeof o.enabled !== "boolean") throw bad("invalid flow.enabled");
+    const projectId = str(o, "projectId", 200)!;
+    const template = str(o, "template", FLOW_LIMITS.template)!;
+    const project = store.get("agentProject", projectId);
+    if (!project || project.spaceId !== space || analysisProjectIds(store).has(project.id)) throw bad("invalid flow.projectId");
+    if (o.enabled && !adapter.start) throw bad("adapter cannot start sessions");
+    const now = new Date().toISOString();
+    // Switching it on starts from now: conversations that already waited on you are left alone.
+    const enabledAt = o.enabled && !prev?.enabled ? now : (prev?.enabledAt ?? now);
+    return { enabled: o.enabled, enabledAt, projectId, template };
   }
 
   /** The item's T3 session as draft context: all its messages, else the stored last reply. Best effort, null when none. */
@@ -840,6 +891,32 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       return json(await state());
     }
 
+    // Wave 12: the prompt a flow would send, filled with the monitor's latest conversation (or an example). Sends nothing.
+    if (pathname === "/monitors/flow/preview") {
+      const b = await readBody();
+      const space = activeSpaceId();
+      if (!space) throw new HttpError(409, "create a space first");
+      const template = str(b, "template", FLOW_LIMITS.template)!;
+      const monitorId = str(b, "monitorId", 200, true);
+      const mon = monitorId ? store.get("monitor", monitorId) : null;
+      if (monitorId && (!mon || mon.spaceId !== space)) throw notFound();
+      const name = (typeof b.name === "string" && b.name.trim().slice(0, 100)) || mon?.name || "Monitor";
+      const rule = (typeof b.rule === "string" && b.rule.slice(0, 20_000)) || mon?.rule || "";
+      const sample = mon
+        ? store.list("item", space)
+            .filter((i) => i.monitorId === mon.id && !i.supersededBy && i.message)
+            .sort((x, y) => Number(y.conversation?.status === "te_toca") - Number(x.conversation?.status === "te_toca") || y.waitingSince.localeCompare(x.waitingSince))[0]
+        : undefined;
+      if (sample) {
+        const messages = await threadAny(sample);
+        return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item: sample, messages }), sample: sample.title });
+      }
+      const at = new Date().toISOString();
+      const example: Message = { id: "ejemplo", accountId: "", placeId: null, author: "Ana", text: "¿Alguien puede revisar por qué falla el despliegue de hoy?", at, url: "https://ejemplo", threadKey: "" };
+      const item = { title: "Ana pide revisar el despliegue que falla", source: "Slack · #infra", url: example.url, conversation: { who: "Ana" }, message: example };
+      return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item, messages: [example] }), sample: null });
+    }
+
     if (pathname === "/monitors") {
       const b = await readBody();
       const space = activeSpaceId();
@@ -850,7 +927,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const places = monitorPlaces(b, space);
       places.forEach((p) => store.put("place", p));
       const ignoredBots = ignoredBotsOf(b);
-      const mon: Monitor = { id: `mon-${crypto.randomUUID().slice(0, 8)}`, spaceId: space, name, rule, placeIds: places.map((p) => p.id), notify: b.notify, ...(ignoredBots ? { ignoredBots } : {}) };
+      const flow = flowOf(b, space, null);
+      const mon: Monitor = { id: `mon-${crypto.randomUUID().slice(0, 8)}`, spaceId: space, name, rule, placeIds: places.map((p) => p.id), notify: b.notify, ...(ignoredBots ? { ignoredBots } : {}), ...(flow ? { flow } : {}) };
       store.put("monitor", mon);
       return json(await state());
     }
@@ -868,6 +946,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       }
       if (seg.length === 3) {
         store.deleteSettings(monitorCursorPrefix(mon.id));
+        store.deleteSettings(`flow.count.${mon.id}`);
         dropHealth(store, mon.id);
         // Its messages stay readable but leave Ahora.
         for (const i of store.list("item", mon.spaceId)) {
@@ -886,6 +965,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       }
       const ignoredBots = ignoredBotsOf(b);
       if (ignoredBots) patch.ignoredBots = ignoredBots;
+      const flow = flowOf(b, mon.spaceId, mon.flow);
+      if (flow !== undefined) patch.flow = flow;
       if (b.places !== undefined) {
         const places = monitorPlaces(b, mon.spaceId);
         places.forEach((p) => store.put("place", p));
@@ -1024,6 +1105,15 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       }
     }
 
+    if (seg[0] === "items" && seg.length === 4 && seg[2] === "flow" && seg[3] === "retry") {
+      const item = activeItem(seg[1]);
+      notDemo();
+      if (!item.flowError) throw new HttpError(409, "nothing to retry");
+      flows.retry(item.id);
+      await flows.step();
+      return json(store.get("item", item.id));
+    }
+
     if (seg[0] === "items" && seg.length === 4 && seg[2] === "agent" && seg[3] === "clear") {
       const item = activeItem(seg[1]);
       notices.dropItem(item.id);
@@ -1057,7 +1147,9 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (!run) throw bad("item has no agent session");
       if (!adapter.send) throw bad("adapter cannot send messages");
       await agentCall(() => adapter.send!(run.sessionId, text));
-      const updated = store.update("item", item.id, { agentRun: { ...run, status: "working", reply: null } });
+      // A flow session you continue writes its draft again when it ends (unless you already have one).
+      const flow = run.flow ? { ...run.flow, draft: "pending" as const, note: null } : run.flow;
+      const updated = store.update("item", item.id, { agentRun: { ...run, status: "working", reply: null, ...(flow ? { flow } : {}) } });
       sync.poke();
       return json(updated);
     }
@@ -1097,5 +1189,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics, search, analysis, live, startLive, conversations };
+  return { fetch, state, sync, registry, topics, search, analysis, live, startLive, conversations, flows };
 }

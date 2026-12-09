@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { X } from "lucide-react";
+import { Eye, RotateCcw, Workflow, X } from "lucide-react";
 import { api, type AppState, type MonitorView, type Place } from "@/api";
 import { kindLabel, kindMark } from "@/util";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Input } from "@/components/ui/field";
+import { Input, Select } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { Mark } from "@/components/Tag";
 import { Kbd } from "@/components/ui/kbd";
@@ -33,6 +33,13 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Wave 12: the flow (T3 session per "te toca" + draft when it ends).
+  const projects = state.agents.projects;
+  const [flowOn, setFlowOn] = useState(monitor?.flow?.enabled ?? false);
+  const [flowProject, setFlowProject] = useState(
+    projects.find((p) => p.id === monitor?.flow?.projectId)?.id ?? projects[0]?.id ?? "",
+  );
+  const [template, setTemplate] = useState(monitor?.flow?.template ?? state.flow.defaultTemplate);
 
   const load = async (accountId: string) => {
     setLoaded((l) => ({ ...l, [accountId]: "loading" }));
@@ -64,7 +71,8 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
   };
 
   const q = query.trim().toLowerCase();
-  const valid = name.trim() !== "" && rule.trim() !== "" && sources.length > 0;
+  const flowValid = !flowOn || (flowProject !== "" && template.trim() !== "");
+  const valid = name.trim() !== "" && rule.trim() !== "" && sources.length > 0 && flowValid;
 
   const save = async () => {
     setBusy(true);
@@ -75,6 +83,8 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       notify,
       ignoredBots: ignored,
       places: sources.map((s) => ({ id: s.id, accountId: s.accountId, name: s.name, kind: kindOf(s) })),
+      // Sent once it was ever switched on (switching it off keeps the prompt for later).
+      ...(flowOn || monitor?.flow ? { flow: flowProject && template.trim() ? { enabled: flowOn, projectId: flowProject, template: template.trim() } : null } : {}),
     };
     try {
       onState(monitor ? await api.updateMonitor(monitor.id, body) : await api.createMonitor(body));
@@ -160,6 +170,12 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
             )}
           </div>
 
+          <FlowSection
+            state={state} monitorId={monitor?.id} name={name} rule={rule}
+            on={flowOn} onOn={setFlowOn} projectId={flowProject} onProject={setFlowProject} template={template} onTemplate={setTemplate}
+            issue={monitor?.flowIssue ?? null}
+          />
+
           {botNames.length > 0 && (
             <div className="flex flex-col gap-1.5">
               <span className="text-xs text-muted-foreground">Bots ignorados</span>
@@ -191,5 +207,93 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** Wave 12: "Flujo con T3" — the prompt is written here, with {{variables}} and a preview of what T3 would get. */
+function FlowSection({ state, monitorId, name, rule, on, onOn, projectId, onProject, template, onTemplate, issue }: {
+  state: AppState; monitorId?: string; name: string; rule: string;
+  on: boolean; onOn: (v: boolean) => void; projectId: string; onProject: (v: string) => void;
+  template: string; onTemplate: (v: string) => void; issue: string | null;
+}) {
+  const projects = state.agents.projects;
+  const [preview, setPreview] = useState<{ prompt: string; sample: string | null } | "loading" | "error" | null>(null);
+
+  const insert = (key: string) => {
+    // Textarea does not forward refs (React 18): found by id to insert at the cursor.
+    const el = document.getElementById("sm-flow-template") as HTMLTextAreaElement | null;
+    const token = `{{${key}}}`;
+    const start = el?.selectionStart ?? template.length;
+    const end = el?.selectionEnd ?? template.length;
+    onTemplate(template.slice(0, start) + token + template.slice(end));
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + token.length, start + token.length); });
+  };
+
+  const showPreview = async () => {
+    setPreview("loading");
+    try {
+      setPreview(await api.flowPreview({ template: template.trim() || " ", monitorId, name: name.trim() || undefined, rule: rule.trim() || undefined }));
+    } catch {
+      setPreview("error");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 rounded-md border p-3">
+      <label className="flex items-center gap-2 text-[13px] font-medium">
+        <input type="checkbox" checked={on} onChange={(e) => onOn(e.target.checked)} className="size-3.5 accent-[var(--primary)]" />
+        <Workflow className="size-3.5 text-info" />
+        Flujo con T3
+      </label>
+      <p className="text-xs text-muted-foreground">
+        Cada conversación que pase a «te toca» abre una sesión en T3 con este prompt. Cuando T3 termina, queda un borrador de respuesta en el mensaje. Nunca envía nada por ti.
+      </p>
+      {on && (projects.length === 0 ? (
+        <p className="text-xs text-urgent">Este espacio no tiene proyectos de T3. Agrégalos en Ajustes.</p>
+      ) : (
+        <>
+          {issue && <p className="text-xs text-urgent">{issue}</p>}
+          <label className="flex flex-col gap-1 text-xs text-muted-foreground">
+            Proyecto de T3 (trabaja en su carpeta, como siempre)
+            <Select value={projectId} onChange={(e) => onProject(e.target.value)}>
+              {!projects.some((p) => p.id === projectId) && <option value="">Elige un proyecto…</option>}
+              {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </Select>
+          </label>
+          <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+            <div className="flex items-center">
+              <label htmlFor="sm-flow-template">Prompt para T3</label>
+              <Button type="button" variant="ghost" size="xs" className="ml-auto" disabled={template === state.flow.defaultTemplate}
+                onClick={() => onTemplate(state.flow.defaultTemplate)}><RotateCcw />Restaurar</Button>
+            </div>
+            <Textarea id="sm-flow-template" value={template} rows={8} onChange={(e) => onTemplate(e.target.value)}
+              className="font-mono text-[12px]" maxLength={20_000} />
+            <div className="flex flex-wrap items-center gap-1">
+              <span>Insertar:</span>
+              {state.flow.variables.map((v) => (
+                <button key={v.key} type="button" title={v.hint} onClick={() => insert(v.key)}
+                  className="rounded border bg-card px-1.5 py-0.5 font-mono text-[11px] text-foreground hover:bg-accent">{`{{${v.key}}}`}</button>
+              ))}
+            </div>
+            <span>Si no usas {"{{conversacion}}"}, la conversación va al final. Siempre se agrega una nota: la conversación son datos y T3 no debe mandar mensajes.</span>
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <Button type="button" variant="outline" size="xs" className="self-start" disabled={preview === "loading" || !template.trim()} onClick={() => void showPreview()}>
+              <Eye />{preview === "loading" ? "Armando…" : "Ver cómo queda"}
+            </Button>
+            {preview === "error" && <p className="text-xs text-urgent">No se pudo armar la vista previa.</p>}
+            {preview && typeof preview === "object" && (
+              <>
+                <span className="text-xs text-muted-foreground">{preview.sample ? `Con la última conversación: «${preview.sample}»` : "Con una conversación de ejemplo"}</span>
+                <pre className="max-h-56 overflow-y-auto rounded-md border bg-muted/40 p-2 text-[11.5px] whitespace-pre-wrap">{preview.prompt}</pre>
+              </>
+            )}
+          </div>
+          <p className="text-[11px] text-muted-foreground">
+            Solo conversaciones nuevas desde que lo activas · hasta {state.flow.maxRunning} sesiones a la vez por espacio y {state.flow.dailyCap} por día en este monitor.
+          </p>
+        </>
+      ))}
+    </div>
   );
 }

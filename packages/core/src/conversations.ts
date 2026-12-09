@@ -663,6 +663,8 @@ export class ConversationEngine {
       verdict: monitorId ? (status === "te_toca" || status === "esperas" ? "work" : status === "info" ? "info" : "resolved") : null,
       // A new message makes the old draft and the "already replied" lock stale.
       draft: sameMessage ? base.draft : null, repliedAt: sameMessage ? base.repliedAt ?? null : null,
+      // Wave 12: a conversation that turns "te toca" again (after you answered or it closed) is a new job for its monitor flow.
+      ...(status === "te_toca" && becameTeToca && prev ? { flowFor: null, flowError: null } : {}),
     });
     if (notice) this.o.notices?.add(item, notice.key, notice.title, notice.body);
   }

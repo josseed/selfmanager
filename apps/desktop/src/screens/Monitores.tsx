@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, ExternalLink, LoaderCircle, MessageCircleQuestion, Settings2, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, ExternalLink, LoaderCircle, MessageCircleQuestion, Settings2, TriangleAlert, Workflow } from "lucide-react";
 import { Conversation } from "@/components/Conversation";
 import { REPLY_BOX_ID, ReplyBox } from "@/components/ReplyBox";
 import { selectionAfterRefresh } from "@/lib/replyBox";
@@ -134,6 +134,12 @@ export function Monitores({ state, onState, refresh }: { state: AppState; onStat
                 {m.name}
                 {n > 0 && <span className="ml-1.5 text-urgent tabular-nums">{n}</span>}
                 {(m.failures?.length ?? 0) > 0 && <span className="ml-1 text-urgent" title="Con fallos" aria-label="Con fallos">⚠</span>}
+                {m.flow?.enabled && (
+                  <Workflow className={cn("ml-1 inline size-3", m.flowIssue ? "text-urgent" : "text-info")}
+                    aria-label={m.flowIssue ? `Flujo con problema: ${m.flowIssue}` : "Flujo con T3 activo"}>
+                    <title>{m.flowIssue ?? `Flujo con T3 activo · ${m.flowToday} hoy`}</title>
+                  </Workflow>
+                )}
               </TabButton>
             );
           })}
@@ -304,6 +310,43 @@ function Row({ x, on, showMonitor, muted, onClick }: { x: InboxItem; on: boolean
   );
 }
 
+const FLOW_DRAFT = {
+  pending: "cuando T3 termine, deja un borrador aquí abajo",
+  done: "borrador listo abajo; revísalo antes de enviar",
+  skipped: "sin borrador",
+  failed: "sin borrador",
+} as const;
+
+/** Wave 12: what the monitor flow did with this item (opened T3 by itself, its draft, or why it could not). */
+function FlowNote({ item, refresh }: { item: Item; refresh: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(false);
+  const flow = item.agentRun?.flow;
+  if (item.flowError) {
+    const retry = async () => {
+      setBusy(true);
+      setError(false);
+      try { await api.flowRetry(item.id); refresh(); } catch { setError(true); } finally { setBusy(false); }
+    };
+    return (
+      <div className="flex flex-wrap items-center gap-2 text-xs text-urgent">
+        <Workflow className="size-3.5" />
+        <span>Flujo: {item.flowError.error}</span>
+        <Button variant="outline" size="xs" disabled={busy} onClick={() => void retry()}>{busy ? "Abriendo…" : "Reintentar"}</Button>
+        {error && <span>No se pudo reintentar.</span>}
+      </div>
+    );
+  }
+  if (!flow) return null;
+  const note = flow.note && (flow.draft === "skipped" || flow.draft === "failed") ? ` (${flow.note.toLowerCase()})` : "";
+  return (
+    <div className={cn("flex items-center gap-2 text-xs", flow.draft === "failed" ? "text-urgent" : "text-muted-foreground")}>
+      <Workflow className="size-3.5 shrink-0" />
+      <span>El flujo del monitor abrió T3 por ti · {FLOW_DRAFT[flow.draft]}{note}. Nada se envía sin tu clic.</span>
+    </div>
+  );
+}
+
 function RunTag({ status }: { status: NonNullable<Item["agentRun"]>["status"] }) {
   switch (status) {
     case "working": return <Tag tone="info" dot={false}><LoaderCircle className="size-3 animate-spin" />T3 trabajando</Tag>;
@@ -332,6 +375,7 @@ function Detail({ x, state, refresh, canReply, canDismiss, onT3, onDone, onNotMi
         {run && <RunTag status={run.status} />}
       </div>
       {m.conversation?.why && <div className="border-l-2 border-urgent pl-2.5 text-foreground/80">{m.conversation.why}</div>}
+      <FlowNote item={m} refresh={refresh} />
       {run && <T3Block item={m} run={run} state={state} refresh={refresh} />}
       <div className="flex flex-wrap items-center gap-1.5">
         {!run && <Button size="xs" onClick={onT3}>Enviar a T3<Kbd className="ml-1">T</Kbd></Button>}

@@ -50,6 +50,23 @@ export interface Monitor {
    * threads stay context). Bots listed here (by display name, case-insensitive) are skipped.
    */
   ignoredBots?: string[];
+  /** Wave 12: each new "te toca" opens a T3 session with this prompt; a draft is written when it ends. */
+  flow?: MonitorFlow | null;
+}
+
+/**
+ * Wave 12: what a monitor does by itself with a conversation that turns "te toca": it opens a T3
+ * session in `projectId` with `template` (filled with the conversation) and, when the session
+ * ends, writes a draft reply. It never sends anything: replying is always the user's click.
+ */
+export interface MonitorFlow {
+  enabled: boolean;
+  /** ISO: last time it was switched on. Conversations waiting on you since before are left alone. */
+  enabledAt: string;
+  /** T3 project of the space the session runs in (in its own folder, as T3 usually works). */
+  projectId: Id;
+  /** The prompt, with {{variables}} (see flows.ts FLOW_VARIABLES). */
+  template: string;
 }
 
 export type Verdict = "work" | "doubt" | "info" | "resolved";
@@ -126,6 +143,10 @@ export interface Item {
   seenAt?: string | null;
   /** Wave 11: the message that started it was posted by a bot (shown with a "bot" tag). */
   fromBot?: boolean;
+  /** Wave 12: the flow already handled this "te toca" (its `waitingSince`): never started twice for it. */
+  flowFor?: string | null;
+  /** Wave 12: the flow could not open the T3 session (short fixed text). Cleared by "Reintentar". */
+  flowError?: { at: string; error: string } | null;
 }
 
 // ---- Wave 8: conversations analysed as a whole -----------------------------------------------
@@ -191,6 +212,16 @@ export interface AgentRun {
   reply: string | null;
   url: string;
   startedAt: string;
+  /** Wave 12: opened by a monitor flow (not by the user's click); a draft is written when it ends. */
+  flow?: FlowRun | null;
+}
+
+export interface FlowRun {
+  monitorId: Id;
+  /** pending: waiting for T3 to end; done: draft written; skipped: no draft (T3 asks or failed, you replied, a draft of yours…); failed: the AI could not write it. */
+  draft: "pending" | "done" | "skipped" | "failed";
+  /** Short fixed text when skipped or failed. */
+  note?: string | null;
 }
 
 export type AgentStatus = "working" | "waiting" | "done" | "failed";

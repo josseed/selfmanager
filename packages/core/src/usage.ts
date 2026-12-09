@@ -25,6 +25,7 @@ export const OPERATIONS: Record<string, { label: string; group: UsageGroup }> = 
   analyze: { label: "Analizar conversaciones", group: "mensajes" },
   draft: { label: "Borradores de respuesta", group: "borradores" },
   agentPrompt: { label: "Instrucción para T3", group: "borradores" },
+  flowRun: { label: "Flujos de monitores (T3)", group: "borradores" },
   findSessions: { label: "Buscar sesiones con IA", group: "busqueda" },
 };
 export const GROUPS: { id: UsageGroup; label: string }[] = [

@@ -25,6 +25,10 @@ export interface MonitorView extends Monitor {
   failures: MonitorFailure[];
   /** Wave 11: bots seen posting in its places (last 7 days), to pick which to ignore. */
   botsSeen: string[];
+  /** Wave 12: why its flow cannot run (project gone…), or null. */
+  flowIssue: string | null;
+  /** Wave 12: T3 sessions its flow opened today. */
+  flowToday: number;
 }
 
 export interface MonitorHealth {
@@ -63,6 +67,8 @@ export interface MonitorFailure {
 export interface RetryFailuresReq { failureId?: string }
 
 export interface AppState {
+  /** Wave 12: what the monitor editor needs to write a flow prompt, and the flow limits. */
+  flow: { defaultTemplate: string; variables: { key: string; label: string; hint: string }[]; maxRunning: number; dailyCap: number };
   demo: boolean;
   /** true until the first space exists (or demo data was loaded): the UI shows "Primer inicio". */
   needsSetup: boolean;
@@ -195,6 +201,8 @@ export interface SendToAgentReq { projectId: string; prompt: string; title?: str
  * is not in the active space.
  */
 
+/** POST /items/:id/flow/retry — Wave 12: let the monitor flow handle the item again (after a T3 error or the daily cap). Returns the Item. */
+
 /** POST /items/:id/agent/reply — follow up in the same thread (answer a question). Returns the Item. */
 export interface AgentReplyReq { text: string }
 
@@ -234,7 +242,17 @@ export interface MonitorReq {
   notify: boolean;
   /** Wave 11: bot names to skip (<= 30, each <= 80 chars). Omitted = keep current. */
   ignoredBots?: string[];
+  /** Wave 12: the monitor's flow. Omitted = keep current; null = remove. The project must be of the active space. */
+  flow?: { enabled: boolean; projectId: string; template: string } | null;
 }
+
+/**
+ * POST /monitors/flow/preview — the prompt a flow would send to T3, filled with the monitor's
+ * latest conversation (`sample` = its title) or with an example (`sample` null). Sends nothing.
+ * `name`/`rule` are the editor's current values (a new monitor has no id yet).
+ */
+export interface FlowPreviewReq { template: string; monitorId?: string; name?: string; rule?: string }
+export interface FlowPreviewRes { prompt: string; sample: string | null }
 
 export interface AiChoice {
   provider: "claude" | "codex";

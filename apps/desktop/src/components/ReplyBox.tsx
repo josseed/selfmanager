@@ -31,6 +31,14 @@ export function ReplyBox({ item, state, onSent, onSentDone }: { item: Item; stat
   };
   useEffect(() => persist, []); // eslint-disable-line react-hooks/exhaustive-deps -- saves when the item is left
 
+  // A draft written by the core while the box is open (a monitor flow): shown only if you have not typed anything.
+  const incoming = item.draft ?? "";
+  useEffect(() => {
+    if (!incoming || incoming === saved.current || latest.current !== saved.current) return;
+    saved.current = incoming;
+    setText(incoming);
+  }, [incoming]);
+
   const labels = replyLabels(hasThread(item));
   const body = text.trim();
 

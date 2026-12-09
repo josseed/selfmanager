@@ -152,7 +152,8 @@ export class Sync {
             waitingSince: new Date().toISOString(),
           });
           this.reanalyze(item);
-          if (next && !done) {
+          // A flow run that ended well tells you once its draft is written (flows.ts), not here.
+          if (next && !done && !(run.flow && r.status === "done")) {
             const what = { done: "Terminó", waiting: "Te pregunta", failed: "Falló" }[r.status as "done" | "waiting" | "failed"];
             this.notices?.add(next, `run-${r.status}-${next.waitingSince}`, `T3 · ${run.projectName}`, `${what}: ${item.title}`);
           }
