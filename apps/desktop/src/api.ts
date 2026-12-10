@@ -2,7 +2,7 @@
 // shell starts the core sidecar and exposes its address through the `core_endpoint` command. In a
 // plain browser (vite dev without Tauri) set VITE_SM_URL and VITE_SM_TOKEN to a core started
 // with `pnpm core`.
-import type { Place } from "@selfmanager/core/src/model";
+import type { MessageFile, Place } from "@selfmanager/core/src/model";
 import type { ConnectField, ConnectorInfo } from "@selfmanager/core/src/connectors/types";
 import type { Item, Account, AgentIdentity, AgentProject, AgentSession, AgentRun, AgentStatus, Correction } from "@selfmanager/core/src/model";
 import type { QueueEntry } from "@selfmanager/core/src/queue";
@@ -17,6 +17,7 @@ export type {
   Item, Correction, QueueEntry, Account, AgentIdentity, AgentProject, AgentSession, AgentRun, AgentStatus, Detection,
   AppState, MonitorView, SpaceView, CreateSpaceReq, UpdateSpaceReq, ItemActionReq, SendToAgentReq, AgentReplyReq,
   MonitorReq, RetryFailuresReq, MonitorFailure, MonitorHealth, AiChoice, AiChoiceReq, ConnectAccountReq, Place, ConnectField, ConnectorInfo, ThreadRes,
+  MessageFile,
 };
 
 type Endpoint = { url: string; token: string };
@@ -45,6 +46,32 @@ async function call<T>(path: string, init?: { method?: string; body?: unknown })
     throw new Error(reason || `${path}: ${res.status}`);
   }
   return (await res.json()) as T;
+}
+
+/**
+ * An image of an item's conversation as an object URL (the core needs the token, so <img src> cannot point at it).
+ * Cached for the session; a failure carries the core's reason (e.g. the missing Slack permission).
+ */
+const fileUrls = new Map<string, Promise<string>>();
+export function fileUrl(itemId: string, fileId: string, thumb: boolean): Promise<string> {
+  const key = `${itemId}|${fileId}|${thumb ? 1 : 0}`;
+  let p = fileUrls.get(key);
+  if (!p) {
+    p = (async () => {
+      endpoint ??= resolveEndpoint().catch((e) => { endpoint = null; throw e; });
+      const { url, token } = await endpoint;
+      const res = await fetch(`${url}/items/${encodeURIComponent(itemId)}/files/${encodeURIComponent(fileId)}${thumb ? "?thumb=1" : ""}`, { headers: { authorization: `Bearer ${token}` } });
+      if (!res.ok) {
+        let reason = "";
+        try { reason = String(((await res.json()) as { error?: unknown }).error ?? ""); } catch { /* not JSON */ }
+        throw new Error(reason || `HTTP ${res.status}`);
+      }
+      return URL.createObjectURL(await res.blob());
+    })();
+    p.catch(() => fileUrls.delete(key)); // a failure is retried next time
+    fileUrls.set(key, p);
+  }
+  return p;
 }
 
 const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: "POST", body });

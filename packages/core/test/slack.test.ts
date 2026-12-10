@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createSlackConnector } from "../src/connectors/slack";
+import { createSlackConnector, FILES_SCOPE_MESSAGE } from "../src/connectors/slack";
 import { isGone, type ConnectorContext } from "../src/connectors/types";
 import type { Account } from "../src/model";
 
@@ -133,6 +133,23 @@ describe("slack connector", () => {
       withToken(t);
       const e3 = await t.slack.conversation!(account, ref, 20).catch((e) => e);
       expect(isGone(e3)).toBe(false);
+    });
+
+    test("las imágenes de un mensaje vienen como files (solo imágenes de Slack)", async () => {
+      const s = setup({
+        "conversations.replies": () => ({ ok: true, messages: [{
+          ts: "100.000001", user: "UALICE", text: "", subtype: "file_share", thread_ts: "100.000001",
+          files: [
+            { id: "F1", name: "captura.png", mimetype: "image/png", size: 10, original_w: 800, original_h: 600, url_private: "https://files.slack.com/files-pri/T1-F1/captura.png", thumb_720: "https://files.slack.com/files-tmb/T1-F1/captura_720.png" },
+            { id: "F2", name: "doc.pdf", mimetype: "application/pdf", url_private: "https://files.slack.com/files-pri/T1-F2/doc.pdf" },
+            { id: "F3", name: "malo.png", mimetype: "image/png", url_private: "https://evil.example/x.png" },
+            { id: "F4", name: "borrada.png", mimetype: "image/png", mode: "tombstone", url_private: "https://files.slack.com/x" },
+          ],
+        }] }),
+      });
+      withToken(s);
+      const [m] = await s.slack.conversation!(account, ref, 20);
+      expect(m.files).toEqual([{ id: "F1", name: "captura.png", mimetype: "image/png", size: 10, w: 800, h: 600, url: "https://files.slack.com/files-pri/T1-F1/captura.png", thumb: "https://files.slack.com/files-tmb/T1-F1/captura_720.png" }]);
     });
 
     test("thread() también marca lo propio como mío", async () => {
@@ -845,5 +862,40 @@ describe("slack connector", () => {
     expect(r.messages[0]).toMatchObject({ kind: "thread", text: "listo, ya lo arreglé", threadKey: `C1:${parent}` });
     expect(r.cursor.value).toBe(tTop);
     expect(s.reqs.some((x) => x.method === "chat.postMessage")).toBe(false);
+  });
+
+  describe("downloadFile", () => {
+    const file = { id: "F1", name: "a.png", mimetype: "image/png", url: "https://files.slack.com/files-pri/T1-F1/a.png", thumb: "https://files.slack.com/files-tmb/T1-F1/a_720.png" };
+    const withFetch = (fn: (url: string, init: RequestInit) => Response) => {
+      const s = setup({});
+      withToken(s);
+      const seen: { url: string; auth: string | null }[] = [];
+      const slack = createSlackConnector({ ...s.ctx, fetch: (async (url: string, init: RequestInit) => {
+        seen.push({ url: String(url), auth: (init.headers as Record<string, string>).authorization ?? null });
+        return fn(String(url), init);
+      }) as unknown as typeof fetch });
+      return { slack, seen };
+    };
+
+    test("baja la miniatura o el original con el token", async () => {
+      const { slack, seen } = withFetch(() => new Response(new Uint8Array([1, 2, 3]), { status: 200, headers: { "content-type": "image/png" } }));
+      const r = await slack.downloadFile!(account, file, true);
+      expect([...r.bytes]).toEqual([1, 2, 3]);
+      expect(r.mimetype).toBe("image/png");
+      expect(seen[0]).toEqual({ url: file.thumb, auth: `Bearer ${TOKEN}` });
+      await slack.downloadFile!(account, file, false);
+      expect(seen[1].url).toBe(file.url);
+    });
+
+    test("sin files:read Slack redirige al login: error claro", async () => {
+      const { slack } = withFetch(() => new Response("", { status: 302, headers: { location: "https://acme.slack.com/?redir=x", "content-type": "text/html" } }));
+      await expect(slack.downloadFile!(account, file, false)).rejects.toThrow(FILES_SCOPE_MESSAGE);
+    });
+
+    test("nunca manda el token fuera de Slack", async () => {
+      const { slack, seen } = withFetch(() => new Response(new Uint8Array([1])));
+      await expect(slack.downloadFile!(account, { ...file, url: "https://evil.example/a.png", thumb: undefined }, false)).rejects.toThrow();
+      expect(seen).toHaveLength(0);
+    });
   });
 });

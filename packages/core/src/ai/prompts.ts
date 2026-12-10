@@ -13,7 +13,10 @@ const MAX_TEXT = 2000;
 
 export function messageBlock(m: Message): string {
   const flat = plainText(m.text);
-  const text = flat.length > MAX_TEXT ? `${flat.slice(0, MAX_TEXT)}…` : flat;
+  const clipped = flat.length > MAX_TEXT ? `${flat.slice(0, MAX_TEXT)}…` : flat;
+  // The AI never sees the images, only that they are there.
+  const imgs = (m.files ?? []).map((f) => `[imagen: ${f.name}]`).join(" ");
+  const text = imgs ? [clipped, imgs].filter(Boolean).join("\n") : clipped;
   // The user's own messages are unmistakable: author "Tú" plus mine="true". Absent `mine` keeps the old output.
   const who = m.mine === true ? `author="Tú" mine="true"` : `author="${esc(m.author)}${m.bot ? " (bot)" : ""}"`;
   return `<message id="${esc(m.id)}" ${who} at="${esc(m.at)}">\n${esc(text)}\n</message>`;

@@ -295,3 +295,12 @@ Un monitor puede tener un **flujo**: cada conversación suya que pasa a `te_toca
 - **UI:** ícono de flujo en la pestaña del monitor (rojo si su proyecto ya no está en el espacio), una nota en el detalle del ítem ("El flujo del monitor abrió T3 por ti…", o el error con "Reintentar"), y el cuadro de respuesta muestra el borrador apenas llega si no habías escrito nada.
 - **Lanzar flujo:** una conversación en `te_toca` de antes de activar el flujo muestra "Lanzar flujo" (`POST /items/:id/flow/launch`, 409 con el motivo si no se puede). Queda `flowQueued` (persistido) y entra en la siguiente pasada respetando las 2 a la vez, por encima del tope diario porque lo pediste tú.
 - **Mensaje borrado en la fuente:** `thread()`/`conversation()` lanzan `MessageGoneError` (Slack: `thread_not_found`/`message_not_found` al leer la raíz). La conversación se cierra sola como `resuelto` con `autoClosed` "El mensaje fue borrado en Slack." (aparece en descartados y se puede deshacer): al abrirla (`GET /items/:id/thread` devuelve `gone` y la copia guardada), en la pasada de refresco y cuando un flujo la iba a tomar (no abre T3 ni cuenta para el tope).
+
+## Imágenes de los mensajes (Slack → conversación → T3)
+
+- **Modelo:** `Message.files?: MessageFile[]` (solo imágenes, máx. 10 por mensaje): id, nombre, tipo, tamaño y las URLs de Slack (`url_private` y una miniatura). Solo se aceptan URLs `https` de `*.slack.com`, así el token nunca sale de Slack.
+- **Descarga:** `MessageConnector.downloadFile(account, file, thumb)`. Slack necesita el scope **`files:read`**: sin él responde con una redirección al login, y el conector devuelve "Falta el permiso files:read…". Máximo 20 MB.
+- **Core (`files.ts`):** recuerda las imágenes de las conversaciones leídas y las guarda en `<dataDir>/files/<cuenta>/<id>[-thumb].<ext>`. `GET /items/:id/files/:fileId[?thumb=1]` entrega los bytes (404 si no es del ítem, 502 con el motivo).
+- **Enviar a T3:** `SendToAgentReq.files` (ids, máx. 10). El CLI de T3 no acepta adjuntos, así que se descargan y se listan sus rutas al final del prompt para que el agente las abra desde el disco.
+- **UI:** miniaturas bajo cada mensaje (clic para verlas grandes; sin permiso, el nombre con el aviso). En "Enviar a T3", las imágenes de los mensajes incluidos van marcadas y se pueden quitar. La IA de análisis y borradores no ve las imágenes, solo `[imagen: nombre]`.
+- **Fuera de alcance por ahora:** los flujos de monitores no pasan imágenes, ni se pueden pegar imágenes propias.

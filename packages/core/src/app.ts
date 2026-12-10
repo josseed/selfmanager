@@ -12,6 +12,7 @@ import { backfillUsage, recordUsage, usageFor } from "./usage";
 import { ConnectorRegistry } from "./connectors/registry";
 import { adoptOrphans, restoreTombstone, reuseId, saveTombstone } from "./accounts";
 import { SlackLive, openConnection, type SocketLike, type Timers } from "./connectors/slack-socket";
+import { FileCache, type FileRef } from "./files";
 import { isGone, type ConnectorContext, type MessageConnector } from "./connectors/types";
 import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeReq, TopicUpdateReq, SessionTopicReq, AnalysisSettingsReq, DismissReq, AreaUpdateReq, TopicAreaReq, SessionAiSearchReq } from "./contract";
 import { DEFAULT_PROFILE } from "./conversations";
@@ -136,6 +137,7 @@ function parseChoice(raw: string | null): AiChoice | null {
 
 export function createApp({ store, token, adapter, intervals, connectors, ai: host = null, secrets = memorySecrets(), messageInterval, topicDebounce, openRunner = spawnOpen, conversations: convOpts, dataDir = join(tmpdir(), "selfmanager-data"), live: liveOpts }: AppOptions) {
   const registry = new ConnectorRegistry(connectors);
+  const files = new FileCache({ store, registry, dataDir });
   /** Last AI failure per provider/account; cleared by the next success. */
   const aiErrors = new Map<string, string>();
   const isDemo = () => store.getSetting("demo") === "1";
@@ -459,6 +461,37 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
+  /**
+   * The chosen images of the conversation, downloaded to the app's folder, as a prompt section with their paths
+   * (T3's CLI takes no attachments; the agent opens them from disk). 502 with the reason when one cannot be read.
+   */
+  async function imagesSection(item: Item, ids: string[]): Promise<string> {
+    const lines: string[] = [];
+    for (const id of [...new Set(ids)]) {
+      const ref = await fileOf(item, id);
+      try {
+        const { path } = await files.path(ref);
+        lines.push(`- ${path} (${ref.file.name})`);
+      } catch (e) {
+        throw new HttpError(502, e instanceof Error ? e.message : "No se pudo descargar una imagen.");
+      }
+    }
+    return `\n\nImágenes de la conversación (ábrelas desde estas rutas para verlas):\n${lines.join("\n")}`;
+  }
+
+  /** An image of the item's conversation (read again when the UI never loaded it), or 404. */
+  async function fileOf(item: Item, fileId: string): Promise<FileRef> {
+    const accountId = item.message?.accountId;
+    if (!accountId) throw notFound();
+    let ref = files.get(accountId, fileId);
+    if (!ref && item.message) {
+      files.remember([item.message, ...(await threadAny(item))]);
+      ref = files.get(accountId, fileId);
+    }
+    if (!ref) throw notFound();
+    return ref;
+  }
+
   /** Wave 12: the draft a flow writes when its T3 session ends (same as "Borrador con IA"). null = no usable AI. */
   async function flowDraft(item: Item): Promise<string | null> {
     if (!item.message) return null;
@@ -577,12 +610,26 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         if (!isGone(e)) throw new HttpError(502, e instanceof Error ? e.message : "connector error");
         // Deleted at the source: the conversation closes by itself and the stored message is all there is.
         const closed = conversations.gone(item);
+        files.remember([message]);
         return json({ messages: [message], focusId: message.id, gone: closed.conversation?.why || "El mensaje fue borrado." } satisfies ThreadRes);
       }
       const messages = got.some((m) => m.id === message.id)
         ? got
         : [...got, message].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      files.remember(messages);
       return json({ messages, focusId: message.id } satisfies ThreadRes);
+    }
+    if (req.method === "GET" && seg[0] === "items" && seg.length === 4 && seg[2] === "files") {
+      const item = activeItem(seg[1]);
+      const ref = await fileOf(item, seg[3]);
+      try {
+        const { bytes, mimetype } = await files.read(ref, url.searchParams.get("thumb") === "1");
+        return new Response(bytes, {
+          headers: { "content-type": mimetype, "cache-control": "private, max-age=86400", "access-control-allow-origin": "*", "x-content-type-options": "nosniff" },
+        });
+      } catch (e) {
+        throw new HttpError(502, e instanceof Error ? e.message : "No se pudo leer la imagen.");
+      }
     }
     if (req.method === "GET" && pathname === "/agents/map") {
       await analysis.ensureProviders(); // Ajustes reads the account list once: never answer with the fallback
@@ -1223,11 +1270,14 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
 
       if (seg.length === 3) {
         const projectId = str(b, "projectId", 200)!;
-        const prompt = str(b, "prompt", 50_000)!;
+        let prompt = str(b, "prompt", 50_000)!;
         const title = str(b, "title", 200, true) ?? item.title;
+        const fileIds = b.files === undefined ? [] : b.files;
+        if (!Array.isArray(fileIds) || fileIds.length > 10 || fileIds.some((f) => typeof f !== "string")) throw bad("invalid files");
         const project = store.get("agentProject", projectId);
         if (!project || project.spaceId !== item.spaceId) throw notFound();
         if (!adapter.start) throw bad("adapter cannot start sessions");
+        if (fileIds.length) prompt += await imagesSection(item, fileIds as string[]);
         const session = await agentCall(() => adapter.start!(project.id, prompt, title));
         const now = new Date().toISOString();
         const updated = store.update("item", item.id, {

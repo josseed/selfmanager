@@ -95,6 +95,20 @@ export interface MonitorFlow {
 
 export type Verdict = "work" | "doubt" | "info" | "resolved";
 
+/** An image attached to a message (Slack file). Only metadata; the bytes are read on demand with the account's token. */
+export interface MessageFile {
+  id: string;
+  name: string;
+  mimetype: string;
+  size?: number;
+  w?: number;
+  h?: number;
+  /** Source URL of the original (needs the account's token). */
+  url: string;
+  /** Smaller preview URL when the source has one. */
+  thumb?: string;
+}
+
 export interface Message {
   id: Id;
   accountId: Id;
@@ -122,6 +136,8 @@ export interface Message {
   mine?: boolean;
   /** Wave 11: posted by a bot (a top-level post in a monitored place). `author` is the bot's display name. */
   bot?: boolean;
+  /** Images attached to it (max 10). Optional. */
+  files?: MessageFile[];
 }
 
 export type ItemOrigin = "direct" | "monitor" | "agent" | "outgoing";

@@ -3,11 +3,13 @@ import { Sparkles } from "lucide-react";
 import { api, type AppState, type Item, type ThreadRes } from "@/api";
 import { composePrompt, simplePrompt, threadPrompt } from "@/lib/threadPrompt";
 import { ConversationAttachment } from "@/components/ConversationAttachment";
+import { ImageThumb } from "@/components/MessageImages";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Select } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
 import { Kbd } from "@/components/ui/kbd";
+import { cn } from "@/lib/utils";
 
 const LAST_KEY = "sm.lastAgentProject";
 const lastUsed = () => { try { return localStorage.getItem(LAST_KEY); } catch { return null; } };
@@ -49,6 +51,14 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
     return threadState === "loading" ? "" : simplePrompt(item);
   }, [include, thread, threadState, excluded, item]);
   const finalPrompt = composePrompt(instruction, attachment);
+  // Images of the included messages (max 10, the core's limit); each can be left out.
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const images = useMemo(() => {
+    if (!include || !thread) return [];
+    return thread.messages.filter((m) => !excluded.has(m.id)).flatMap((m) => m.files ?? []).slice(0, 10);
+  }, [include, thread, excluded]);
+  const chosen = images.filter((f) => !skipped.has(f.id)).map((f) => f.id);
+  const skip = (id: string) => setSkipped((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
   const [generating, setGenerating] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -65,7 +75,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
     setBusy(true);
     setError(null);
     try {
-      await api.sendToAgent(item.id, { projectId, prompt: finalPrompt, title: title.trim() || undefined });
+      await api.sendToAgent(item.id, { projectId, prompt: finalPrompt, title: title.trim() || undefined, ...(chosen.length ? { files: chosen } : {}) });
       remember(projectId);
       onOpenChange(false);
       onSent();
@@ -124,6 +134,23 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
                   </label>
                 )}
               </div>
+              {images.length > 0 && (
+                <div className="flex flex-col gap-1 text-xs text-muted-foreground">
+                  Imágenes ({chosen.length} de {images.length})
+                  <div className="flex flex-wrap gap-2">
+                    {images.map((f) => (
+                      <div key={f.id} className={cn("flex flex-col items-start gap-1", skipped.has(f.id) && "opacity-50")}>
+                        <ImageThumb itemId={item.id} file={f} />
+                        <label className="flex items-center gap-1.5 text-[11.5px] text-foreground">
+                          <input type="checkbox" checked={!skipped.has(f.id)} onChange={() => skip(f.id)} className="size-3.5 accent-[var(--primary)]" />
+                          <span className="max-w-[180px] truncate">{f.name}</span>
+                        </label>
+                      </div>
+                    ))}
+                  </div>
+                  <span className="text-[11px]">Se descargan a tu Mac y T3 las abre desde ahí; sus rutas van al final del mensaje.</span>
+                </div>
+              )}
             </>
           )}
         </div>

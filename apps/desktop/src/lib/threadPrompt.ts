@@ -16,7 +16,8 @@ export function simplePrompt(item: Item): string {
 export function threadPrompt(item: Item, thread: ThreadRes, excluded: ReadonlySet<string> = new Set()): string {
   const entries = thread.messages.filter((m) => !excluded.has(m.id)).map((m) => {
     const mark = m.id === thread.focusId ? " (este mensaje)" : "";
-    const lines = toPlainText(m.text).split("\n");
+    const imgs = (m.files ?? []).map((f) => `[imagen: ${f.name}]`).join(" ");
+    const lines = [toPlainText(m.text), imgs].filter((x) => x.trim()).join("\n").split("\n");
     return `— ${m.author} · ${fmtDate(m.at)}${mark}: ${lines.join("\n  ")}`;
   });
   const url = item.message?.url || item.url;

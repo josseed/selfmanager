@@ -3,7 +3,7 @@
 // core calls after an explicit click. Optional agent bot token (xoxb-, same app) only to send
 // replies "como agente" with the space's identity (name + avatar); never used to read. Incoming text is data. Tokens and bodies are never logged
 // nor included in thrown errors.
-import type { Account, AgentIdentity, Message, Place } from "../model";
+import type { Account, AgentIdentity, Message, MessageFile, Place } from "../model";
 import { DEFAULT_AVATAR_EMOJI, signatureOf, signedChat } from "./identity";
 
 const escapeMrkdwn = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -76,6 +76,39 @@ function slackError(method: string, j: Json): Error {
     return new SlackApiError(`Falta un permiso de Slack para ${method}${j.needed ? ` (necesita ${clean(j.needed)})` : ""}. Agrégalo a la app y reinstálala.`, code);
   }
   return new SlackApiError(ERRORS[code] ?? `Slack devolvió un error en ${method} (${code}).`, code);
+}
+
+const MAX_FILES = 10;
+export const MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const FILES_SCOPE_MESSAGE = "Falta el permiso files:read de Slack para ver imágenes. Agrégalo en la app de Slack (User Token Scopes) y reinstálala; si Slack te da un token nuevo, vuelve a conectar la cuenta.";
+/** Only Slack's own file hosts ever get the token. */
+const slackFileUrl = (u: unknown): string | undefined => {
+  if (typeof u !== "string") return undefined;
+  try {
+    const url = new URL(u);
+    return url.protocol === "https:" && (url.hostname === "files.slack.com" || url.hostname.endsWith(".slack.com")) ? url.href : undefined;
+  } catch {
+    return undefined;
+  }
+};
+/** Image files of a raw Slack message (hidden or deleted files skipped). */
+function imagesOf(m: Json): MessageFile[] {
+  const out: MessageFile[] = [];
+  for (const f of (Array.isArray(m.files) ? m.files : []) as Json[]) {
+    if (out.length >= MAX_FILES) break;
+    const url = slackFileUrl(f?.url_private);
+    if (!f?.id || !url || typeof f.mimetype !== "string" || !f.mimetype.startsWith("image/")) continue;
+    if (f.mode === "tombstone" || f.mode === "hidden_by_limit") continue;
+    const thumb = slackFileUrl(f.thumb_720 ?? f.thumb_480 ?? f.thumb_360);
+    out.push({
+      id: String(f.id), name: String(f.name || f.title || "imagen"), mimetype: f.mimetype, url,
+      ...(typeof f.size === "number" ? { size: f.size } : {}),
+      ...(typeof f.original_w === "number" ? { w: f.original_w } : {}),
+      ...(typeof f.original_h === "number" ? { h: f.original_h } : {}),
+      ...(thumb ? { thumb } : {}),
+    });
+  }
+  return out;
 }
 
 const tsToIso = (ts: string) => new Date(Number(ts) * 1000).toISOString();
@@ -248,6 +281,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
     const agent = isAgentPost(account, m);
     const own = (!!m.user && m.user === account.me) || agent; // posted from our app (chat.postMessage) carries bot_id/app_id but is still the user's
     const bot = !!m.bot_id && !own;
+    const files = imagesOf(m);
     const author = agent ? String(m.username || m.bot_profile?.name || account.agentBot!.name) : bot ? String(m.bot_profile?.name || m.username || (m.user ? await authorName(account, token, m.user) : "") || "bot") : await authorName(account, token, m.user);
     return {
       id: `${account.id}:${channel}:${m.ts}`,
@@ -261,6 +295,7 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       threadKey: `${channel}:${threadTs}`,
       ...(own ? { mine: true } : {}),
       ...(bot ? { bot: true } : {}),
+      ...(files.length ? { files } : {}),
     };
   }
 
@@ -734,6 +769,23 @@ export function createSlackConnector(ctx: ConnectorContext): MessageConnector {
       } catch {
         return null;
       }
+    },
+
+    async downloadFile(account, file, thumb) {
+      const url = slackFileUrl(thumb && file.thumb ? file.thumb : file.url);
+      if (!url) throw new Error("La imagen no tiene una dirección de Slack válida.");
+      const token = await tokenFor(account);
+      // Without files:read Slack answers with a redirect to its login page instead of the file.
+      const r = await ctx.fetch(url, { headers: { authorization: `Bearer ${token}` }, redirect: "manual" });
+      const type = (r.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+      if ((r.status >= 300 && r.status < 400) || type === "text/html") throw new Error(FILES_SCOPE_MESSAGE);
+      if (r.status === 404) throw new Error("La imagen ya no existe en Slack.");
+      if (!r.ok) throw new Error(`Slack no entregó la imagen (HTTP ${r.status}).`);
+      const len = Number(r.headers.get("content-length") ?? 0);
+      if (len > MAX_FILE_BYTES) throw new Error("La imagen es demasiado grande (más de 20 MB).");
+      const bytes = new Uint8Array(await r.arrayBuffer());
+      if (bytes.byteLength > MAX_FILE_BYTES) throw new Error("La imagen es demasiado grande (más de 20 MB).");
+      return { bytes, mimetype: type.startsWith("image/") ? type : file.mimetype };
     },
 
     async resolveText(account, text) {

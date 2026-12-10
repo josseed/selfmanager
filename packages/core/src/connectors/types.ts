@@ -1,4 +1,4 @@
-import type { Account, AgentIdentity, ConvRef, Message, Place } from "../model";
+import type { Account, AgentIdentity, ConvRef, Message, MessageFile, Place } from "../model";
 
 /**
  * Thrown by `thread()`/`conversation()` when the conversation no longer exists at the source (its message was
@@ -92,6 +92,11 @@ export interface MessageConnector {
   conversation?(account: Account, ref: ConvRef, limit: number): Promise<Message[]>;
   /** Your own full name on the account (Slack real_name), or null. Read-only, best effort. Optional. */
   myName?(account: Account): Promise<string | null>;
+  /**
+   * The bytes of an image of a message (`thumb`: its smaller preview when there is one). Throws with a readable
+   * reason (e.g. a missing permission). Optional: without it images show only their name.
+   */
+  downloadFile?(account: Account, file: MessageFile, thumb: boolean): Promise<{ bytes: Uint8Array; mimetype: string }>;
   /** Turns the connector's raw markup (mentions, links) into readable text. Never throws. Optional. */
   resolveText?(account: Account, text: string): Promise<string>;
   /** Team id and url of the account's workspace (Slack). Optional; used to open links in the native app. */

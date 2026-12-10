@@ -200,7 +200,18 @@ export type RemoveCorrectionReq = Record<string, never>;
  * fills `agentRun.status` / `agentRun.reply`; when it ends ("done" | "waiting" | "failed") the
  * item comes back to the top of Ahora.
  */
-export interface SendToAgentReq { projectId: string; prompt: string; title?: string }
+export interface SendToAgentReq {
+  projectId: string;
+  prompt: string;
+  title?: string;
+  /** Ids of images of the conversation to give T3 (max 10): downloaded and listed with their paths at the end of the prompt. */
+  files?: string[];
+}
+
+/**
+ * GET /items/:id/files/:fileId[?thumb=1] — an image of the item's conversation (bytes, cached on disk).
+ * 404 when it is not one of its images; 502 with the reason when it cannot be read (e.g. a missing permission).
+ */
 
 /**
  * Re-sending: POST /items/:id/agent also works when the item already has a run that is not

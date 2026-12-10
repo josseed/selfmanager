@@ -1,10 +1,14 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { ThreadRes } from "../api";
 import { ago } from "../util";
 import { cn } from "@/lib/utils";
 import { MessageText } from "./MessageText";
+import { MessageImages } from "./MessageImages";
+
+/** The item whose conversation is shown (its images are read through it). */
+const ItemId = createContext("");
 
 type Msg = ThreadRes["messages"][number];
 interface Cached { t: ThreadRes; at: number }
@@ -31,6 +35,7 @@ function Avatar({ m, small }: { m: Msg; small?: boolean }) {
 
 function Bubble({ m, small, focus, children }: { m: Msg; small?: boolean; focus?: boolean; children?: ReactNode }) {
   const [full, setFull] = useState(false);
+  const itemId = useContext(ItemId);
   const long = m.text.length > (small ? 280 : 420) || m.text.split("\n").length > (small ? 4 : 6);
   return (
     <div className={cn("grid gap-2.5", small ? "grid-cols-[24px_1fr] py-2" : "grid-cols-[32px_1fr] px-3.5 py-3", small && m.mine && "-ml-2.5 rounded-lg bg-primary/10 px-2.5", focus && !m.mine && "bg-accent/40")}>
@@ -42,9 +47,12 @@ function Bubble({ m, small, focus, children }: { m: Msg; small?: boolean; focus?
           {m.bot && <span className="rounded-full border px-1.5 text-[9.5px] text-muted-foreground">bot</span>}
           <span className="text-[11.5px] text-muted-foreground">{hhmm(m.at)} · {ago(m.at)}</span>
         </div>
-        <div className={cn(!full && long && (small ? "line-clamp-4" : "line-clamp-6"))}>
-          <MessageText text={m.text} className="text-foreground/90" />
-        </div>
+        {m.text.trim() && (
+          <div className={cn(!full && long && (small ? "line-clamp-4" : "line-clamp-6"))}>
+            <MessageText text={m.text} className="text-foreground/90" />
+          </div>
+        )}
+        <MessageImages itemId={itemId} files={m.files} />
         {long && (
           <button type="button" onClick={() => setFull((v) => !v)} className="mt-1 text-xs text-info hover:underline">{full ? "Ver menos" : "Ver completo"}</button>
         )}
@@ -116,6 +124,7 @@ export function Conversation({ itemId, version = 0, lastMessageId = "", thread =
   const lastReply = replies[replies.length - 1];
 
   return (
+    <ItemId.Provider value={itemId}>
     <section className="overflow-hidden rounded-lg border bg-background/40" aria-label="Conversación">
       <div className="flex items-center gap-2 border-b bg-foreground/[0.03] px-3.5 py-2 text-[11.5px] text-muted-foreground">
         <h3 className="font-normal">{where}</h3>
@@ -192,5 +201,6 @@ export function Conversation({ itemId, version = 0, lastMessageId = "", thread =
 
       {children && <div className={cn("mt-1 mr-3.5 mb-3.5", split ? "ml-[30px]" : "ml-3.5")}>{children}</div>}
     </section>
+    </ItemId.Provider>
   );
 }
