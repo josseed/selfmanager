@@ -139,16 +139,18 @@ export class Sync {
       try {
         const r = await this.adapter.get(run.sessionId);
         // Cleared or replaced while we were waiting on the adapter: drop this result.
-        if (this.store.get("item", item.id)?.agentRun?.sessionId !== run.sessionId) continue;
+        const cur = this.store.get("item", item.id);
+        if (cur?.agentRun?.sessionId !== run.sessionId) continue;
         if (r.status === "working") {
           this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
           if ((r.lastReply ?? null) !== (run.reply ?? null)) this.reanalyze(item);
         } else if (ENDED.has(r.status)) {
-          const done = item.state === "done"; // the user already dismissed it: leave it closed
+          // The user already dismissed it (maybe while we waited on the adapter): leave it closed.
+          const done = cur.state === "done";
           const next = this.store.update("item", item.id, {
             agentRun: { ...run, status: r.status, reply: r.lastReply, url: r.url },
             state: done ? "done" : "open",
-            snoozedUntil: done ? item.snoozedUntil : null,
+            snoozedUntil: done ? cur.snoozedUntil : null,
             waitingSince: new Date().toISOString(),
           });
           this.reanalyze(item);

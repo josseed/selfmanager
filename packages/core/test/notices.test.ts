@@ -181,6 +181,25 @@ describe("notices", () => {
     expect((await state()).notices).toEqual([]);
   });
 
+  test("T3: Listo pressed while the run's status is being read stays done", async () => {
+    await mkSpace("A");
+    const acc = await setup(false);
+    conn.direct = [msg(acc.id, "m1", "¿puedes revisar?")];
+    await tick();
+    const id = (await state()).queue[0].item.id;
+    store.put("item", { ...store.get("item", id)!, agentRun: run });
+    t3.thread = { status: "done", lastReply: "listo" };
+    const get = t3.get.bind(t3);
+    t3.get = async () => {
+      expect((await call("POST", `/items/${id}`, { action: "done" })).status).toBe(200); // Listo during the read
+      return get();
+    };
+    await app.sync.tick();
+    const item = store.get("item", id)!;
+    expect(item.state).toBe("done");
+    expect(item.agentRun?.status).toBe("done");
+  });
+
   test("long bodies are cut and the Avisos setting turns everything off", async () => {
     await mkSpace("A");
     const acc = await setup(false);
