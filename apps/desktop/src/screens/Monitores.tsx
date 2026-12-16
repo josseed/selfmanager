@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Tag } from "@/components/Tag";
+import { ActivateFollowUp } from "@/components/ActivateFollowUp";
 import { T3Block } from "@/components/T3Block";
 import {
   STAGE_WORDS, discardedItems, flatOrder, fuenteOptions, groupItems, healthTotals, ignoreShortcut, moveSelection,
@@ -175,6 +176,7 @@ export function Monitores({ state, onState, refresh }: { state: AppState; onStat
             )}
           </div>
         )}
+        <ActivateFollowUp items={order.map(x => x.item)} refresh={refresh} batch />
         {mon && (
           <Button variant="outline" size="xs" className="ml-auto" onClick={() => setEditing("edit")}><Settings2 />Fuentes y regla</Button>
         )}
@@ -384,7 +386,7 @@ function FlowNote({ item, monitor, maxRunning, refresh }: { item: Item; monitor?
   return (
     <div className={cn("flex items-center gap-2 text-xs", flow.draft === "failed" ? "text-urgent" : "text-muted-foreground")}>
       <Workflow className="size-3.5 shrink-0" />
-      <span>El flujo del monitor abrió T3 por ti · {FLOW_DRAFT[flow.draft]}{note}. Nada se envía sin tu clic.</span>
+      <span>{flow.monitorId ? "Flujo del monitor" : "T3"} · {flow.delivery === "sent" ? "Respuesta enviada" : FLOW_DRAFT[flow.draft]}{note}</span>
     </div>
   );
 }

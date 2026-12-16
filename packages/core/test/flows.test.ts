@@ -1,5 +1,5 @@
 // Wave 12: monitor flows — a "te toca" opens a T3 session with the user's prompt and, when it
-// ends, a draft is written. Nothing is ever sent by itself.
+// ends, a draft is written. Delivery requires opt-in.
 import { beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -103,6 +103,7 @@ class FakeHost implements AiHost {
 }
 
 const TOKEN = "tok";
+let dataDir: string;
 let store: Store;
 let t3: FakeT3;
 let conn: FakeConnector;
@@ -126,7 +127,7 @@ const tick = async () => {
 
 const TEMPLATE = "Investiga y propone respuesta para {{personas}} ({{monitor}}).\n\n{{conversacion}}";
 
-async function setup(flow: { enabled: boolean; projectId?: string; template?: string } | null = { enabled: true }) {
+async function setup(flow: { enabled: boolean; callbacks?: boolean; autoSend?: boolean; projectId?: string; template?: string } | null = { enabled: true }) {
   const space = (await call("POST", "/spaces", { name: "A", letter: "A", color: "#123456" })).body.activeSpaceId as string;
   await app.sync.tick(); // projects
   await call("POST", "/agents/projects/p1", { assign: true });
@@ -148,12 +149,13 @@ const only = () => {
 };
 
 beforeEach(() => {
-  store = new Store(mkdtempSync(join(tmpdir(), "sm-flow-")));
+  dataDir = mkdtempSync(join(tmpdir(), "sm-flow-"));
+  store = new Store(dataDir);
   t3 = new FakeT3();
   conn = new FakeConnector();
   host = new FakeHost();
   store.setSetting("ai.default", JSON.stringify({ provider: "claude", account: WORK }));
-  app = createApp({ store, token: TOKEN, adapter: t3, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
+  app = createApp({ dataDir, store, token: TOKEN, adapter: t3, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
 });
 
 describe("renderFlowPrompt", () => {
@@ -453,5 +455,190 @@ describe("monitor flow", () => {
     expect(reads).toHaveLength(2);
     expect(store.get("item", a.id)?.state).toBe("done");
     expect(store.get("item", b.id)?.state).toBe("open");
+  });
+});
+
+describe("T3 delivery and callbacks", () => {
+  async function start(callbacks = true, autoSend = true) {
+    const { acc, place } = await setup({ enabled: true, autoSend, callbacks });
+    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "consulta", place.id)];
+    await tick();
+    if (!callbacks) t3.threads.th1 = { status: "done", lastReply: "listo" };
+  }
+
+  test("manual task uses the existing draft and reply pipeline once", async () => {
+    const { acc, place } = await setup(null);
+    conn.placeQueue[acc.id] = [msg(acc.id, "m1", "consulta", place.id)];
+    await tick();
+    const r = await call("POST", `/items/${only().id}/agent`, { projectId: "p1", prompt: "investiga", autoSend: true });
+    expect(r.status).toBe(200);
+    t3.threads.th1 = { status: "done", lastReply: "listo" };
+    await tick();
+    await tick();
+    expect(conn.sent).toEqual(["borrador desde T3"]);
+    expect(only().agentRun?.flow?.delivery).toBe("sent");
+    expect(only().draft).toBeNull();
+  });
+
+  test("ambiguous send is not retried and leaves the draft", async () => {
+    await start(false);
+    let attempts = 0;
+    conn.sendReply = async () => { attempts++; throw new Error("timeout"); };
+    await tick();
+    await tick();
+    expect(attempts).toBe(1);
+    expect(only().draft).toBe("borrador desde T3");
+    expect(only().agentRun?.flow?.delivery).toBe("review");
+  });
+
+  test("incomplete drafts stay for review", async () => {
+    await start(false);
+    host.ai.draft = async () => "Se cargaron [completar: cantidad] documentos";
+    await tick();
+    expect(conn.sent).toEqual([]);
+    expect(only().draft).toContain("[completar:");
+  });
+
+  test("a new incoming message invalidates automatic delivery", async () => {
+    await start(false);
+    const it = only();
+    store.update("item", it.id, { message: { ...it.message!, id: "m2" } });
+    await tick();
+    expect(conn.sent).toEqual([]);
+  });
+
+  const config = () => join(dataDir, "t3-callbacks", only().agentRun!.flow!.callbackId + ".curl");
+  async function post(body: object, file = config()) {
+    const p = Bun.spawn(["curl", "-q", "-sS", "--config", file, "--data-binary", "@-", "-w", "%{http_code}"], {
+      stdin: new Blob([JSON.stringify(body)]), stdout: "pipe", stderr: "pipe",
+    });
+    return (await new Response(p.stdout).text()).slice(-3);
+  }
+  const finish = async () => {
+    t3.threads.th1 = { status: "done", lastReply: "private session summary" };
+    await tick();
+  };
+  function due() {
+    const i = only();
+    i.agentRun!.flow!.resumeAt = Date.now() - 1;
+    store.put("item", i);
+  }
+  test("local curl → private progress → draft → restart → same session → second draft", async () => {
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: req => app.fetch(req) });
+    try {
+      app.callbacks.listen(server.port!);
+      await start();
+      expect(t3.starts[0].prompt).toContain(config());
+      const first = only().agentRun!.flow!.callbackId;
+      const path = "/t3/result/" + first;
+      expect((await call("POST", path, { status: "wrong scope" })).status).toBe(401);
+      expect(await post({ status: "bad", followUpMinutes: 0 })).toBe("400");
+      expect(await post({ status: "bad", autoSend: true })).toBe("400");
+      expect(await post({ progress: "Internal note" })).toBe("200");
+      expect((await getState()).notices.some(n => n.body === "Internal note")).toBe(true);
+      const result = { status: "Private status", draft: "Public update", followUpMinutes: 15 };
+      expect(await post(result)).toBe("200");
+      expect(await post(result)).toBe("200");
+      expect(await post({ status: "unexpected" })).toBe("409");
+      expect(conn.sent).toEqual([]);
+      await finish();
+      expect(conn.sent).toEqual(["Public update"]);
+      expect(only().agentRun?.flow?.resumeAt).toBeGreaterThan(Date.now());
+      expect(await Bun.file(config()).exists()).toBe(false);
+      app = createApp({ dataDir, store, token: "new", adapter: t3, connectors: [conn], ai: host, conversations: { quietMs: 0, tickMs: 0 } });
+      app.callbacks.listen(server.port!);
+      due();
+      await tick();
+      expect(t3.starts).toHaveLength(1);
+      expect(t3.threads.th1.status).toBe("working");
+      expect(only().agentRun!.flow!.callbackId).not.toBe(first);
+      expect(await post({ status: "checked", draft: "Public follow-up" })).toBe("200");
+      await finish();
+      await tick();
+      expect(conn.sent).toEqual(["Public update", "Public follow-up"]);
+      expect(only().agentRun?.flow?.resumeAt).toBeUndefined();
+      expect(host.ai.drafts).toBe(0);
+    } finally { server.stop(true); }
+  });
+
+  test("missing callback never falls back to sharing T3 text", async () => {
+    await start();
+    await finish();
+    expect(only().agentRun?.flow?.draft).toBe("failed");
+    expect(conn.sent).toEqual([]);
+    expect(host.ai.drafts).toBe(0);
+  });
+
+  test("review remains mandatory without autoSend, even after restart during a turn", async () => {
+    await start(true, false);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+    try {
+      app.callbacks.listen(server.port!);
+      expect(await post({ status: "Internal", draft: "Review me" })).toBe("200");
+      await finish();
+      expect(only().draft).toBe("Review me");
+      expect(conn.sent).toEqual([]);
+    } finally { server.stop(true); }
+  });
+});
+
+describe("activate follow-up on existing T3 sessions", () => {
+  async function existing(count: number) {
+    const { acc, place } = await setup(null);
+    conn.placeQueue[acc.id] = Array.from({ length: count }, (_, i) => msg(acc.id, "q" + i, "consulta " + i, place.id));
+    await tick();
+    return monitorItems().map((it, i) => {
+      const id = "previous-" + i;
+      t3.threads[id] = { status: "done", lastReply: "investigated" };
+      const startedAt = new Date().toISOString();
+      store.update("item", it.id, { draft: i === 0 ? "mi borrador" : null, agentRun: {
+        sessionId: id, adapter: t3.kind, status: "done", reply: "investigated", projectName: "alpha", url: "", startedAt,
+      } });
+      return { id: it.id, sessionId: id, startedAt, messageId: it.message!.id };
+    });
+  }
+  test("one existing session accepts a callback and keeps the user draft", async () => {
+    const targets = await existing(1);
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: app.fetch });
+    try {
+      app.callbacks.listen(server.port!);
+      expect((await call("POST", "/follow-ups/activate", { targets, autoSend: true })).status).toBe(200);
+      await app.flows.step();
+      expect(t3.starts).toHaveLength(0);
+      expect(t3.threads["previous-0"].status).toBe("working");
+      const file = join(dataDir, "t3-callbacks", only().agentRun!.flow!.callbackId + ".curl");
+      const p = Bun.spawn(["curl", "-q", "-fsS", "--config", file, "--data-binary", JSON.stringify({ status: "revisado", draft: "nueva propuesta" })]);
+      expect(await p.exited).toBe(0);
+      t3.threads["previous-0"].status = "done";
+      await tick();
+      expect(only().draft).toBe("mi borrador");
+      expect(only().agentRun?.flow?.result?.draft).toBe("nueva propuesta");
+      expect(conn.sent).toEqual([]);
+    } finally { server.stop(true); }
+  });
+  test("batch validates the whole selection before queueing, then limits concurrency", async () => {
+    const targets = await existing(3);
+    const post = (list: typeof targets) => call("POST", "/follow-ups/activate", { targets: list, autoSend: false });
+    expect((await post([targets[0], { ...targets[1], sessionId: "replaced" }])).status).toBe(409);
+    expect(monitorItems().every(i => !i.agentRun?.flow)).toBe(true);
+    expect((await post(targets)).body.queued).toBe(3);
+    await app.flows.step();
+    expect(monitorItems().filter(i => i.agentRun?.status === "working")).toHaveLength(2);
+    expect(monitorItems().filter(i => i.agentRun?.flow?.resumeAt)).toHaveLength(1);
+    expect((await post(targets)).status).toBe(409);
+    const working = monitorItems().find(i => i.agentRun?.status === "working")!;
+    t3.threads[working.agentRun!.sessionId].status = "done";
+    await tick();
+    expect(monitorItems().filter(i => i.agentRun?.flow?.resumeAt)).toHaveLength(0);
+    expect(t3.starts).toHaveLength(0);
+    expect(conn.sent).toEqual([]);
+  });
+  test("a session resumed outside Self Manager is left alone", async () => {
+    const targets = await existing(1);
+    t3.threads["previous-0"].status = "waiting";
+    await call("POST", "/follow-ups/activate", { targets, autoSend: false });
+    await app.flows.step();
+    expect(t3.threads["previous-0"].status).toBe("waiting");
+    expect(only().agentRun?.flow?.note).toContain("No se pudo retomar");
   });
 });

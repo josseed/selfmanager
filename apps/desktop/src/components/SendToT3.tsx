@@ -1,3 +1,4 @@
+import { T3ReplyOptions } from "./T3ReplyOptions";
 import { useEffect, useMemo, useState } from "react";
 import { Sparkles } from "lucide-react";
 import { api, type AppState, type Item, type ThreadRes } from "@/api";
@@ -28,6 +29,14 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [thread, setThread] = useState<ThreadRes | null>(null);
   const [threadState, setThreadState] = useState<"idle" | "loading" | "error">("idle");
+  const [autoSend, setAutoSend] = useState(false);
+  const [callbacks, setCallbacks] = useState(false);
+  const [draft, setDraft] = useState(true);
+  useEffect(() => {
+    setAutoSend(false);
+    setCallbacks(false);
+    setDraft(true);
+  }, [open, item.id]);
   const hasThread = !!item.message;
 
   useEffect(() => {
@@ -75,7 +84,7 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
     setBusy(true);
     setError(null);
     try {
-      await api.sendToAgent(item.id, { projectId, prompt: finalPrompt, title: title.trim() || undefined, ...(chosen.length ? { files: chosen } : {}) });
+      await api.sendToAgent(item.id, { projectId, prompt: finalPrompt, ...(item.conversation && draft ? { draft, autoSend, callbacks } : {}), title: title.trim() || undefined, ...(chosen.length ? { files: chosen } : {}) });
       remember(projectId);
       onOpenChange(false);
       onSent();
@@ -134,6 +143,15 @@ export function SendToT3({ item, state, open, onOpenChange, onSent }: {
                   </label>
                 )}
               </div>
+              {item.conversation && (
+                <>
+                  <label className="flex items-center gap-2 text-xs">
+                    <input type="checkbox" checked={draft} onChange={e => setDraft(e.target.checked)} />
+                    Preparar un borrador al terminar T3
+                  </label>
+                  {draft && <T3ReplyOptions autoSend={autoSend} callbacks={callbacks} onSend={setAutoSend} onCallbacks={setCallbacks} />}
+                </>
+              )}
               {images.length > 0 && (
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
                   Imágenes ({chosen.length} de {images.length})

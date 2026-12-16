@@ -356,6 +356,11 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
   const saved = useRef(item.draft ?? "");
   const latest = useRef(draft);
   latest.current = draft;
+  useEffect(() => {
+    if (latest.current !== saved.current) return;
+    saved.current = item.draft ?? "";
+    setDraft(saved.current);
+  }, [item.draft]);
   const persist = (value: string) => {
     if (value === saved.current) return;
     saved.current = value;
@@ -466,7 +471,7 @@ function Hero({ entry, ctl, state, refresh }: { entry: QueueEntry; ctl: QueueCtl
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && message && text && !sending) { e.preventDefault(); setSendOpen(true); }
             }} placeholder={message ? "Escribe tu respuesta o pídele un borrador a la IA…" : undefined} />
             <span className="text-[11px] text-muted-foreground">
-              {isReanalyzing(item) ? SENT_NOTE_SHORT : "Borrador: nunca se envía solo"}
+              {isReanalyzing(item) ? SENT_NOTE_SHORT : run?.flow?.autoSend && run.flow.draft === "pending" ? "Envío automático activo" : "Borrador para revisar"}
             </span>
             {asBot && (
               <span className="flex items-center gap-1.5 text-xs text-urgent"><TriangleAlert className="size-3.5" />Se enviará como el bot, no como tú.</span>

@@ -142,18 +142,20 @@ export class Sync {
         const cur = this.store.get("item", item.id);
         if (cur?.agentRun?.sessionId !== run.sessionId) continue;
         if (r.status === "working") {
-          this.store.update("item", item.id, { agentRun: { ...run, reply: r.lastReply, url: r.url } });
-          if ((r.lastReply ?? null) !== (run.reply ?? null)) this.reanalyze(item);
+          this.store.update("item", item.id, { agentRun: { ...cur.agentRun, reply: r.lastReply, url: r.url } });
+          if (!run.flow?.callbackId && (r.lastReply ?? null) !== (run.reply ?? null)) this.reanalyze(item);
         } else if (ENDED.has(r.status)) {
           // The user already dismissed it (maybe while we waited on the adapter): leave it closed.
           const done = cur.state === "done";
           const next = this.store.update("item", item.id, {
-            agentRun: { ...run, status: r.status, reply: r.lastReply, url: r.url },
+            agentRun: { ...cur.agentRun, status: r.status, reply: r.lastReply, url: r.url },
             state: done ? "done" : "open",
             snoozedUntil: done ? cur.snoozedUntil : null,
             waitingSince: new Date().toISOString(),
           });
-          this.reanalyze(item);
+          // A prior reply can classify the conversation as resolved before the follow-up is ready.
+          // Sending the callback result triggers its own reanalysis.
+          if (!run.flow?.callbackId) this.reanalyze(item);
           // A flow run that ended well tells you once its draft is written (flows.ts), not here.
           if (next && !done && !(run.flow && r.status === "done")) {
             const what = { done: "Terminó", waiting: "Te pregunta", failed: "Falló" }[r.status as "done" | "waiting" | "failed"];

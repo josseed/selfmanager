@@ -1,3 +1,4 @@
+import { T3ReplyOptions } from "./T3ReplyOptions";
 import { useEffect, useMemo, useState } from "react";
 import { Eye, RotateCcw, Workflow, X } from "lucide-react";
 import { api, type AppState, type MonitorView, type Place } from "@/api";
@@ -35,6 +36,8 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
   const [error, setError] = useState<string | null>(null);
   // Wave 12: the flow (T3 session per "te toca" + draft when it ends).
   const projects = state.agents.projects;
+  const [autoSend, setAutoSend] = useState(monitor?.flow?.autoSend ?? false);
+  const [callbacks, setCallbacks] = useState(monitor?.flow?.callbacks ?? false);
   const [flowOn, setFlowOn] = useState(monitor?.flow?.enabled ?? false);
   const [flowProject, setFlowProject] = useState(
     projects.find((p) => p.id === monitor?.flow?.projectId)?.id ?? projects[0]?.id ?? "",
@@ -84,7 +87,7 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
       ignoredBots: ignored,
       places: sources.map((s) => ({ id: s.id, accountId: s.accountId, name: s.name, kind: kindOf(s) })),
       // Sent once it was ever switched on (switching it off keeps the prompt for later).
-      ...(flowOn || monitor?.flow ? { flow: flowProject && template.trim() ? { enabled: flowOn, projectId: flowProject, template: template.trim() } : null } : {}),
+      ...(flowOn || monitor?.flow ? { flow: flowProject && template.trim() ? { enabled: flowOn, autoSend, callbacks, projectId: flowProject, template: template.trim() } : null } : {}),
     };
     try {
       onState(monitor ? await api.updateMonitor(monitor.id, body) : await api.createMonitor(body));
@@ -172,9 +175,11 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
 
           <FlowSection
             state={state} monitorId={monitor?.id} name={name} rule={rule}
-            on={flowOn} onOn={setFlowOn} projectId={flowProject} onProject={setFlowProject} template={template} onTemplate={setTemplate}
+            callbacks={callbacks} on={flowOn} onOn={setFlowOn} projectId={flowProject} onProject={setFlowProject} template={template} onTemplate={setTemplate}
             issue={monitor?.flowIssue ?? null}
           />
+
+          {flowOn && <T3ReplyOptions autoSend={autoSend} callbacks={callbacks} onSend={setAutoSend} onCallbacks={setCallbacks} />}
 
           {botNames.length > 0 && (
             <div className="flex flex-col gap-1.5">
@@ -211,8 +216,8 @@ export function MonitorEditor({ monitor, state, onClose, onState }: {
 }
 
 /** Wave 12: "Flujo con T3" — the prompt is written here, with {{variables}} and a preview of what T3 would get. */
-function FlowSection({ state, monitorId, name, rule, on, onOn, projectId, onProject, template, onTemplate, issue }: {
-  state: AppState; monitorId?: string; name: string; rule: string;
+function FlowSection({ callbacks, state, monitorId, name, rule, on, onOn, projectId, onProject, template, onTemplate, issue }: {
+  callbacks: boolean; state: AppState; monitorId?: string; name: string; rule: string;
   on: boolean; onOn: (v: boolean) => void; projectId: string; onProject: (v: string) => void;
   template: string; onTemplate: (v: string) => void; issue: string | null;
 }) {
@@ -232,7 +237,7 @@ function FlowSection({ state, monitorId, name, rule, on, onOn, projectId, onProj
   const showPreview = async () => {
     setPreview("loading");
     try {
-      setPreview(await api.flowPreview({ template: template.trim() || " ", monitorId, name: name.trim() || undefined, rule: rule.trim() || undefined }));
+      setPreview(await api.flowPreview({ callbacks, template: template.trim() || " ", monitorId, name: name.trim() || undefined, rule: rule.trim() || undefined }));
     } catch {
       setPreview("error");
     }
@@ -246,7 +251,7 @@ function FlowSection({ state, monitorId, name, rule, on, onOn, projectId, onProj
         Flujo con T3
       </label>
       <p className="text-xs text-muted-foreground">
-        Cada conversación que pase a «te toca» abre una sesión en T3 con este prompt. Cuando T3 termina, queda un borrador de respuesta en el mensaje. Nunca envía nada por ti.
+        Cada conversación que pase a «te toca» abre una sesión en T3 con este prompt. Cuando T3 termina, queda un borrador de respuesta en el mensaje. Puedes activar el envío automático abajo.
       </p>
       {on && (projects.length === 0 ? (
         <p className="text-xs text-urgent">Este espacio no tiene proyectos de T3. Agrégalos en Ajustes.</p>

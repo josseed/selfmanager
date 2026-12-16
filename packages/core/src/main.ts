@@ -40,6 +40,7 @@ const server = Bun.serve({
   port: Number(process.env.SM_PORT ?? 0),
   fetch: app.fetch,
 });
+app.callbacks.listen(server.port!);
 // Ready first: the sync and live start read the Keychain, which blocks while macOS asks for
 // permission (a new build); the UI must be able to connect meanwhile.
 console.log(`SM_READY ${server.port} ${token}`);

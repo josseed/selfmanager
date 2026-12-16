@@ -10,6 +10,8 @@ import { openExternal } from "@/lib/open";
 import { Kbd } from "@/components/ui/kbd";
 import { isSubmitShortcut } from "@/lib/submitShortcut";
 
+import { ActivateFollowUp } from "./ActivateFollowUp";
+
 const RUN_LABEL = { working: "Trabajando…", waiting: "Te pregunta algo", done: "Respondió", failed: "Falló" } as const;
 
 export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentRun; state: AppState; refresh: () => void }) {
@@ -29,6 +31,8 @@ export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentR
     setError(null);
     try { await api.clearAgent(item.id); refresh(); } catch { setError("No se pudo quitar la sesión."); setBusy(false); }
   };
+  const flow = run.flow;
+  const status = flow?.result?.status ?? flow?.progress;
   const dot = { working: "bg-info animate-pulse", waiting: "bg-urgent", done: "bg-success", failed: "bg-urgent" }[run.status];
   return (
     <div className="rounded-md border bg-background/60 px-3 py-2">
@@ -46,8 +50,19 @@ export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentR
         )}
         <button type="button" onClick={() => openExternal(run.url)} className="inline-flex shrink-0 items-center gap-1 text-info hover:underline">Abrir en T3<ExternalLink className="size-3" /></button>
       </div>
+      <ActivateFollowUp items={[item]} refresh={refresh} />
+      {flow?.draft === "skipped" && flow.result?.draft && flow.note === "Ya tenías un borrador" && (
+        <div className="mt-2 select-text whitespace-pre-wrap rounded-md border p-2 text-xs">
+          <strong className="mb-1 block">Nueva propuesta de T3 · tu borrador se conservó</strong>{flow.result.draft}
+        </div>
+      )}
+      {status && status !== flow?.note && <p className="mt-2 break-words text-xs">{status}</p>}
+      {flow?.resumeAt && flow.activating && <p className="mt-1 text-xs text-info">Seguimiento en cola</p>}
+      {flow?.resumeAt && !flow.activating && <p className="mt-1 text-xs text-muted-foreground">Seguimiento programado para {new Date(flow.resumeAt).toLocaleString("es")}</p>}
+      {flow && <p className="mt-1 text-xs text-muted-foreground">{flow.note ?? (flow.delivery === "sent" ? "Respuesta enviada" :
+        flow.delivery === "sending" ? "Envío sin confirmar" : flow.draft === "pending" && flow.autoSend ? "Envío automático activo" : "")}</p>}
       {open && run.reply && <div className="mt-2 whitespace-pre-wrap text-foreground/90">{run.reply}</div>}
-      {(open || run.status !== "done" || confirm) && (
+      {(open || run.status !== "done" || confirm || !!flow?.resumeAt) && (
         <div className="mt-1 flex flex-wrap items-center gap-1 text-xs">
           {run.status === "working" ? (
             <Button type="button" variant="ghost" size="xs" disabled title="T3 está trabajando">Volver a enviar</Button>
@@ -56,7 +71,7 @@ export function T3Block({ item, run, state, refresh }: { item: Item; run: AgentR
           )}
           {confirm ? (
             <span className="inline-flex items-center gap-1">
-              <span className="text-muted-foreground">¿Quitar la sesión de este ítem? Seguirá en T3.</span>
+              <span className="text-muted-foreground">¿Quitar la sesión y detener el seguimiento? La sesión seguirá en T3.</span>
               <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => void clear()}>Sí, quitar</Button>
               <Button type="button" variant="ghost" size="xs" disabled={busy} onClick={() => setConfirm(false)}>No</Button>
             </span>

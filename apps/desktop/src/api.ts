@@ -80,6 +80,9 @@ const enc = encodeURIComponent;
 export type { UsageView };
 
 export const api = {
+  activateFollowUp: (items: Item[], autoSend: boolean) => post<{ queued: number }>("/follow-ups/activate", {
+    targets: items.map(i => ({ id: i.id, sessionId: i.agentRun?.sessionId, startedAt: i.agentRun?.startedAt, messageId: i.message?.id })), autoSend,
+  }),
   usage: (days: number) => call<UsageView>(`/usage?days=${days}`),
   state: () => call<AppState>("/state"),
   switchSpace: (id: string) => post<AppState>("/space", { id }),

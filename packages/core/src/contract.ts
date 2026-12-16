@@ -206,6 +206,9 @@ export interface SendToAgentReq {
   title?: string;
   /** Ids of images of the conversation to give T3 (max 10): downloaded and listed with their paths at the end of the prompt. */
   files?: string[];
+  draft?: boolean;
+  autoSend?: boolean;
+  callbacks?: boolean;
 }
 
 /**
@@ -269,7 +272,7 @@ export interface MonitorReq {
   /** Wave 11: bot names to skip (<= 30, each <= 80 chars). Omitted = keep current. */
   ignoredBots?: string[];
   /** Wave 12: the monitor's flow. Omitted = keep current; null = remove. The project must be of the active space. */
-  flow?: { enabled: boolean; projectId: string; template: string } | null;
+  flow?: { autoSend?: boolean; callbacks?: boolean; enabled: boolean; projectId: string; template: string } | null;
 }
 
 /**
@@ -277,7 +280,7 @@ export interface MonitorReq {
  * latest conversation (`sample` = its title) or with an example (`sample` null). Sends nothing.
  * `name`/`rule` are the editor's current values (a new monitor has no id yet).
  */
-export interface FlowPreviewReq { template: string; monitorId?: string; name?: string; rule?: string }
+export interface FlowPreviewReq { callbacks?: boolean; template: string; monitorId?: string; name?: string; rule?: string }
 export interface FlowPreviewRes { prompt: string; sample: string | null }
 
 export interface AiChoice {

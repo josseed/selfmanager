@@ -18,6 +18,8 @@ import type { AiChoice, AppState, MonitorView, SpaceView, ThreadRes, TopicMergeR
 import { DEFAULT_PROFILE } from "./conversations";
 import { seedDemo } from "./demo";
 import { accountCursorKeys, MessageEngine, monitorCursorPrefix } from "./messages";
+import { canActivateFollowUp } from "./model";
+import { Callbacks } from "./callbacks";
 import { DEFAULT_FLOW_TEMPLATE, FLOW_DAILY_CAP, FLOW_LIMITS, FLOW_MAX_RUNNING, FLOW_VARIABLES, FlowEngine, renderFlowPrompt } from "./flows";
 import { dropHealth, healthOf, startOfDay } from "./monitor-health";
 import type { Account, AgentIdentity, AgentSession, Item, Message, Monitor, MonitorFlow, Place } from "./model";
@@ -215,7 +217,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
   const duplicates = new DuplicateEngine({ store, adapter, analysis });
   const topics = new TopicEngine({ store, adapter, ai: aiFor, debounceMs: topicDebounce, analysis });
   const search = new SessionSearch({ store, adapter, topics, activeSpace: () => activeSpaceId(), autoContinue: true });
-  const flows = new FlowEngine({ store, adapter, notices, isDemo, thread: (item) => threadAny(item), draft: (item) => flowDraft(item) });
+  const callbacks = new Callbacks(dataDir, token, store, notices);
+  const flows = new FlowEngine({ callbacks, send: sendAutomatic, store, adapter, notices, isDemo, thread: (item) => threadAny(item), draft: (item) => flowDraft(item) });
   const sync = new Sync(store, adapter, intervals, engine, notices, (spaceId) => topics.notifyChanged(spaceId), async () => {
     await flows.step();
     if (!isDemo()) await backfillUsage(store, adapter, (spaceId) => loadAnalysisSettings(store, spaceId).model).catch(() => undefined);
@@ -387,6 +390,48 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     return item;
   }
 
+  async function sendReply(item: Item, text: string, asAgent: boolean, target: ReturnType<typeof itemMessage>) {
+    const { message, account, connector } = target;
+    if (!connector.sendReply) throw bad("connector cannot send replies");
+    const identity = asAgent ? store.get("space", item.spaceId)?.agent ?? null : undefined;
+    if (identity === null) throw bad("this space has no agent identity");
+    // Conversation items take any number of replies (the AI re-analyses after each); the rest only one.
+    if ((!item.conversation && item.repliedAt) || sending.has(item.id)) throw new HttpError(409, "already replied");
+    sending.add(item.id);
+    let sent: Message | void;
+    try {
+      // Never retried automatically: if this fails the user decides whether to click again.
+      sent = await connectorCall(() => connector.sendReply!(account, message, text, identity ?? undefined));
+    } finally {
+      sending.delete(item.id);
+    }
+    if (item.conversation) {
+      // Conversation item: stays where it is; the AI re-analyses it now (with the sent message) and moves it.
+      const at = new Date().toISOString();
+      const current = store.get("item", item.id);
+      if (!current) return item;
+      const updated = current.message?.id !== message.id ? current : store.update("item", item.id, {
+        repliedAt: at, ...(current.draft === item.draft ? { draft: null } : {}),
+      })!;
+      engine.reanalyzeAfterReply(account, updated, sent || undefined);
+      return updated;
+    }
+    // If what you sent asks something, follow it (reads only; never blocks or fails the reply).
+    if (sent) engine.trackReply(account, item, sent);
+    return store.update("item", item.id, { repliedAt: new Date().toISOString(), closedAt: new Date().toISOString(), state: "done" })!;
+  }
+
+  async function sendAutomatic(item: Item, text: string) {
+    notDemo();
+    const message = item.message;
+    const account = message && store.get("account", message.accountId);
+    const connector = account && registry.get(account.kind);
+    if (!message || !account || account.spaceId !== item.spaceId || !connector || !item.conversation)
+      throw bad("invalid conversation");
+    const asAgent = connector.info.sendsAs !== "bot" && !!store.get("space", item.spaceId)?.agent?.byDefault;
+    await sendReply(item, text, asAgent, { account, connector, message });
+  }
+
   /** An account of the active space with its connector, or 404. */
   function activeAccount(id: string): { account: Account; connector: MessageConnector } {
     const account = store.get("account", id);
@@ -517,7 +562,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     const now = new Date().toISOString();
     // Switching it on starts from now: conversations that already waited on you are left alone.
     const enabledAt = o.enabled && !prev?.enabled ? now : (prev?.enabledAt ?? now);
-    return { enabled: o.enabled, enabledAt, projectId, template };
+    return { enabled: o.enabled, enabledAt, projectId, template, autoSend: o.autoSend === true, callbacks: o.callbacks === true };
   }
 
   /** The item's T3 session as draft context: all its messages, else the stored last reply. Best effort, null when none. */
@@ -649,6 +694,36 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       if (!b || typeof b !== "object" || Array.isArray(b)) throw bad("invalid body");
       return b as Body;
     };
+
+    if (pathname === "/follow-ups/activate") {
+      notDemo();
+      if (!adapter.send) throw bad("T3 no permite continuar sesiones");
+      const { targets, autoSend } = await readBody();
+      if (!Array.isArray(targets) || !targets.length || targets.length > 100 || typeof autoSend !== "boolean")
+        throw bad("Selección de seguimiento inválida");
+      const selected = targets.map(target => {
+        if (!target || typeof target.id !== "string") throw bad("Solicitud inválida");
+        const item = activeItem(target.id);
+        const run = item.agentRun;
+        if (!run || run.adapter !== adapter.kind || !canActivateFollowUp(item) ||
+            run.sessionId !== target.sessionId || item.message?.id !== target.messageId || run.startedAt !== target.startedAt)
+          throw new HttpError(409, "La selección cambió. Cierra el cuadro y vuelve a seleccionar las solicitudes.");
+        return { item, run };
+      });
+      if (new Set(selected.map(x => x.run.sessionId)).size !== selected.length) throw bad("Sesión repetida");
+      const resumeAt = Date.now();
+      store.db.transaction(() => {
+        for (const { item, run } of selected) {
+          // This is a manual opt-in, independent of the monitor's settings for new conversations.
+          store.update("item", item.id, { agentRun: { ...run, flow: {
+            monitorId: null, messageId: item.message!.id, draft: "skipped", activating: true, resumeAt, autoSend,
+          } } });
+        }
+      })();
+      void flows.step();
+      sync.poke();
+      return json({ queued: selected.length });
+    }
 
     if (pathname === "/space") {
       const id = str(await readBody(), "id", 200)!;
@@ -1033,12 +1108,12 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         : undefined;
       if (sample) {
         const messages = await threadAny(sample);
-        return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item: sample, messages }), sample: sample.title });
+        return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item: sample, messages }) + (b.callbacks === true ? callbacks.prompt() : ""), sample: sample.title });
       }
       const at = new Date().toISOString();
       const example: Message = { id: "ejemplo", accountId: "", placeId: null, author: "Ana", text: "¿Alguien puede revisar por qué falla el despliegue de hoy?", at, url: "https://ejemplo", threadKey: "" };
       const item = { title: "Ana pide revisar el despliegue que falla", source: "Slack · #infra", url: example.url, conversation: { who: "Ana" }, message: example };
-      return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item, messages: [example] }), sample: null });
+      return json({ prompt: renderFlowPrompt(template, { monitor: { name, rule }, item, messages: [example] }) + (b.callbacks === true ? callbacks.prompt() : ""), sample: null });
     }
 
     if (pathname === "/monitors") {
@@ -1163,29 +1238,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const asRaw = (body as Record<string, unknown>).as;
       if (asRaw !== undefined && asRaw !== "me" && asRaw !== "agent") throw bad("invalid as");
       const { message, account, connector } = itemMessage(item);
-      if (!connector.sendReply) throw bad("connector cannot send replies");
-      const identity = asRaw === "agent" ? store.get("space", item.spaceId)?.agent ?? null : undefined;
-      if (identity === null) throw bad("this space has no agent identity");
-      // Conversation items take any number of replies (the AI re-analyses after each); the rest only one.
-      if ((!item.conversation && item.repliedAt) || sending.has(item.id)) throw new HttpError(409, "already replied");
-      sending.add(item.id);
-      let sent: Message | void;
-      try {
-        // Never retried automatically: if this fails the user decides whether to click again.
-        sent = await connectorCall(() => connector.sendReply!(account, message, text, identity ?? undefined));
-      } finally {
-        sending.delete(item.id);
-      }
-      if (item.conversation) {
-        // Conversation item: stays where it is; the AI re-analyses it now (with the sent message) and moves it.
-        const at = new Date().toISOString();
-        const updated = store.update("item", item.id, { repliedAt: at, draft: null })!;
-        engine.reanalyzeAfterReply(account, updated, sent || undefined);
-        return json(updated);
-      }
-      // If what you sent asks something, follow it (reads only; never blocks or fails the reply).
-      if (sent) engine.trackReply(account, item, sent);
-      return json(store.update("item", item.id, { repliedAt: new Date().toISOString(), closedAt: new Date().toISOString(), state: "done" }));
+      return json(await sendReply(item, text, asRaw === "agent", { message, account, connector }));
     }
 
     if (seg[0] === "items" && seg.length === 2) {
@@ -1260,6 +1313,7 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     if (seg[0] === "items" && seg.length === 4 && seg[2] === "agent" && seg[3] === "clear") {
       const item = activeItem(seg[1]);
       notices.dropItem(item.id);
+      callbacks.close(item.agentRun?.flow?.callbackId);
       return json(store.update("item", item.id, { agentRun: null }));
     }
 
@@ -1277,11 +1331,21 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
         const project = store.get("agentProject", projectId);
         if (!project || project.spaceId !== item.spaceId) throw notFound();
         if (!adapter.start) throw bad("adapter cannot start sessions");
+        if (item.agentRun?.flow?.resumeAt) throw new HttpError(409, "Quita el seguimiento anterior para reemplazarlo");
         if (fileIds.length) prompt += await imagesSection(item, fileIds as string[]);
-        const session = await agentCall(() => adapter.start!(project.id, prompt, title));
+        const draft = !!item.conversation && !!item.message && (b.draft === true || b.autoSend === true || b.callbacks === true);
+        const callbackId = draft && b.callbacks === true ? crypto.randomUUID() : undefined;
+        if (callbackId) prompt += callbacks.prompt(callbackId);
+        const session = await agentCall(() => adapter.start!(project.id, prompt, title)).catch(error => {
+          callbacks.close(callbackId);
+          throw error;
+        });
+        callbacks.close(item.agentRun?.flow?.callbackId);
         const now = new Date().toISOString();
         const updated = store.update("item", item.id, {
-          agentRun: { adapter: adapter.kind, sessionId: session.id, projectName: project.name, status: "working", reply: null, url: session.url, startedAt: now },
+          agentRun: { adapter: adapter.kind, sessionId: session.id, projectName: project.name, status: "working", reply: null, url: session.url, startedAt: now,
+            ...(draft ? { flow: { monitorId: null, draft: "pending" as const, messageId: item.message!.id,
+              autoSend: b.autoSend === true, callbackId } } : {}) },
         });
         notices.dropItem(item.id);
         sync.poke();
@@ -1292,10 +1356,17 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       const run = item.agentRun;
       if (!run) throw bad("item has no agent session");
       if (!adapter.send) throw bad("adapter cannot send messages");
-      await agentCall(() => adapter.send!(run.sessionId, text));
-      // A flow session you continue writes its draft again when it ends (unless you already have one).
-      const flow = run.flow ? { ...run.flow, draft: "pending" as const, note: null } : run.flow;
-      const updated = store.update("item", item.id, { agentRun: { ...run, status: "working", reply: null, ...(flow ? { flow } : {}) } });
+      const callbackId = run.flow?.callbackId ? crypto.randomUUID() : undefined;
+      const message = callbackId ? text + callbacks.prompt(callbackId) : text;
+      await agentCall(() => adapter.send!(run.sessionId, message)).catch(error => {
+        callbacks.close(callbackId);
+        throw error;
+      });
+      callbacks.close(run.flow?.callbackId);
+      const flow = run.flow ? { ...run.flow, callbackId, result: undefined, progress: undefined,
+        resumeAt: undefined, delivery: undefined, draft: "pending" as const, note: null } : run.flow;
+      const updated = store.update("item", item.id, { agentRun: { ...run, status: "working", reply: null,
+        startedAt: new Date().toISOString(), ...(flow ? { flow } : {}) } });
       sync.poke();
       return json(updated);
     }
@@ -1315,6 +1386,8 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
       });
     }
     if (url.pathname === "/health") return json({ ok: true });
+    const callback = /^\/t3\/result\/([a-f0-9-]{36})$/.exec(url.pathname);
+    if (callback && req.method === "POST" && !isDemo()) return callbacks.receive(req, callback[1]);
     if (req.headers.get("authorization") !== `Bearer ${token}`) return json({ error: "unauthorized" }, 401);
     try {
       return await route(req, url);
@@ -1339,5 +1412,5 @@ export function createApp({ store, token, adapter, intervals, connectors, ai: ho
     }
   }
 
-  return { fetch, state, sync, registry, topics, search, analysis, live, startLive, conversations, flows };
+  return { fetch, callbacks, state, sync, registry, topics, search, analysis, live, startLive, conversations, flows };
 }

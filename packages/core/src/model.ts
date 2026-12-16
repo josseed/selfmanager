@@ -81,9 +81,14 @@ export interface Monitor {
 /**
  * Wave 12: what a monitor does by itself with a conversation that turns "te toca": it opens a T3
  * session in `projectId` with `template` (filled with the conversation) and, when the session
- * ends, writes a draft reply. It never sends anything: replying is always the user's click.
+ * ends, writes a draft reply. Automatic replies require explicit opt-in.
  */
-export interface MonitorFlow {
+export interface ReplyOptions {
+  autoSend?: boolean;
+  callbacks?: boolean;
+}
+
+export interface MonitorFlow extends ReplyOptions {
   enabled: boolean;
   /** ISO: last time it was switched on. Conversations waiting on you since before are left alone. */
   enabledAt: string;
@@ -254,12 +259,27 @@ export interface AgentRun {
   reply: string | null;
   url: string;
   startedAt: string;
-  /** Wave 12: opened by a monitor flow (not by the user's click); a draft is written when it ends. */
+  /** Delivery preferences and turn state for manual tasks and monitors. */
   flow?: FlowRun | null;
 }
 
+export interface AgentResult {
+  status: string;
+  draft?: string;
+  followUpMinutes?: number;
+}
+
 export interface FlowRun {
-  monitorId: Id;
+  autoSend?: boolean;
+  monitorId: Id | null;
+  messageId?: string;
+  callbackId?: string;
+  progress?: string;
+  result?: AgentResult;
+  resumeAt?: number;
+  resumes?: number;
+  activating?: boolean;
+  delivery?: "sending" | "sent" | "review";
   /** pending: waiting for T3 to end; done: draft written; skipped: no draft (T3 asks or failed, you replied, a draft of yours…); failed: the AI could not write it. */
   draft: "pending" | "done" | "skipped" | "failed";
   /** Short fixed text when skipped or failed. */
@@ -508,4 +528,13 @@ export interface ThreadUsage {
   model: string | null;
   /** T3 provider instance (account) the thread ran with, from the log's provider session id. */
   provider?: string | null;
+}
+
+/** Existing conversations that can be resumed without replacing a session or an active follow-up. */
+export function canActivateFollowUp(item: Item): boolean {
+  const run = item.agentRun;
+  return !!item.message && !!item.conversation && !item.supersededBy && item.state === "open" &&
+    item.conversation.status === "te_toca" && run?.status === "done" && !run.flow?.resumeAt &&
+    run.flow?.draft !== "pending" && run.flow?.delivery !== "sending" && !item.flowQueued &&
+    (!run.flow?.messageId || run.flow.messageId === item.message.id);
 }

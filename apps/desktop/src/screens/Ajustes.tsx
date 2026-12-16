@@ -240,7 +240,7 @@ function AiSection({ state, busy, run }: { state: AppState; busy: boolean; run: 
     <section>
       <div className="mb-1.5 flex items-baseline gap-2 px-1">
         <h2 className="text-[13px] font-medium">IA</h2>
-        <span className="text-xs text-muted-foreground">Clasifica, resume y redacta borradores. Nunca envía.</span>
+        <span className="text-xs text-muted-foreground">Clasifica, resume y redacta borradores. El envío automático se configura en cada tarea o monitor.</span>
       </div>
       <div className="overflow-hidden rounded-lg border bg-card [&>*]:border-b [&>*:last-child]:border-b-0">
         {!anyInstalled ? (

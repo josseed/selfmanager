@@ -577,7 +577,7 @@ describe("replies", () => {
     return { spaceId, acc, id: `conv-${acc.id}:t-m1` };
   }
 
-  test("no code path other than POST /items/:id/reply calls sendReply", async () => {
+  test("without opt-in only POST /items/:id/reply sends a reply", async () => {
     const { id } = await withItem();
     // A full cycle plus every other route that touches items.
     await tick();
